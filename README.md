@@ -1,4 +1,4 @@
-# icloud-compressor
+# iCloud Compressor
 
 A macOS app for finding large videos in Apple Photos and compressing them
 with FFmpeg and HEVC. The default is 1080p at the original frame rate.
