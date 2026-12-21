@@ -8,14 +8,15 @@ struct ICloudCompressorApp: App {
     var body: some Scene {
         WindowGroup("icloud-compressor") {
             LibraryView()
-                .frame(minWidth: 620, minHeight: 360)
+                .frame(minWidth: 620, minHeight: 440)
         }
-        .defaultSize(width: 880, height: 480)
+        .defaultSize(width: 880, height: 550)
     }
 }
 
 private struct LibraryView: View {
-    @State private var retryDeletion = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var summary: ExportSummary?
     @State private var access: PHAuthorizationStatus = .notDetermined
     @State private var videos: [LibraryVideo] = []
     @State private var sortOrder = [KeyPathComparator(\LibraryVideo.creationDate, order: .reverse)]
@@ -36,24 +37,79 @@ private struct LibraryView: View {
     }
 
     var body: some View {
-        Group {
-            if let compressionPlan {
-                CompressionReviewView(plan: compressionPlan, onLibraryChanged: {
-                    self.compressionPlan = nil
-                    compressionSelection = []
-                    selectedVideoIDs.removeAll()
-                    Task { await loadVideos() }
-                }, onBack: { self.compressionPlan = nil })
+        ZStack {
+            if let summary {
+                SuccessView(summary: summary, startAgain: startAgain)
+                    .transition(.push(from: .trailing))
+            } else if let compressionPlan {
+                CompressionReviewView(plan: compressionPlan) { outcome in
+                    advance { summary = outcome }
+                }
+                .transition(.push(from: .trailing))
             } else if !compressionSelection.isEmpty {
-                CompressionSettingsView(
-                    videoCount: compressionSelection.count,
-                    settings: $compressionSettings,
-                    onBack: { compressionSelection = [] },
-                    onConfirm: {
+                CompressionSettingsView(videoCount: compressionSelection.count, settings: $compressionSettings) {
+                    advance {
                         compressionPlan = CompressionPlan(videos: compressionSelection, settings: compressionSettings)
                     }
-                )
-            } else if isLoading {
+                }
+                .transition(.push(from: .trailing))
+            } else {
+                library
+                    .transition(.push(from: .trailing))
+            }
+        }
+        .clipped()
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .toolbar {
+            if compressionSelection.isEmpty {
+                Button {
+                    previewVideo = selectedVideo
+                } label: {
+                    Label("Preview", systemImage: "play.rectangle")
+                }
+                .keyboardShortcut(.space, modifiers: [])
+                .disabled(isLoading || selectedVideo == nil)
+
+                Button {
+                    Task { await loadVideos() }
+                } label: {
+                    Label("Refresh", systemImage: "arrow.clockwise")
+                }
+                .disabled(isLoading)
+            }
+        }
+        .sheet(item: $previewVideo) { video in
+            VideoPreview(video: video)
+        }
+        .onChange(of: sortOrder) { _, order in
+            videos.sort(using: order)
+        }
+        .task { await loadVideos() }
+    }
+
+    private func advance(_ change: () -> Void) {
+        withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.32), change)
+    }
+
+    private func startAgain() {
+        var transaction = Transaction(animation: nil)
+        transaction.disablesAnimations = true
+        withTransaction(transaction) {
+            summary = nil
+            compressionPlan = nil
+            compressionSelection = []
+            compressionSettings = CompressionSettings()
+            selectedVideoIDs.removeAll()
+            previewRowID = nil
+            isLoading = true
+        }
+        Task { await loadVideos() }
+    }
+
+    private var library: some View {
+        VStack(spacing: 0) {
+            StepHeader(number: 1, title: "Select videos")
+            if isLoading {
                 ProgressView("Loading videos…")
             } else if access == .authorized {
                 if videos.isEmpty {
@@ -80,38 +136,6 @@ private struct LibraryView: View {
                 )
             }
         }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .toolbar {
-            if compressionSelection.isEmpty {
-                Button {
-                    previewVideo = selectedVideo
-                } label: {
-                    Label("Preview", systemImage: "play.rectangle")
-                }
-                .keyboardShortcut(.space, modifiers: [])
-                .disabled(isLoading || selectedVideo == nil)
-
-                Button {
-                    Task { await loadVideos() }
-                } label: {
-                    Label("Refresh", systemImage: "arrow.clockwise")
-                }
-                .disabled(isLoading)
-            }
-        }
-        .sheet(isPresented: $retryDeletion) {
-            RetryDeletionView {
-                selectedVideoIDs.removeAll()
-                Task { await loadVideos() }
-            }
-        }
-        .sheet(item: $previewVideo) { video in
-            VideoPreview(video: video)
-        }
-        .onChange(of: sortOrder) { _, order in
-            videos.sort(using: order)
-        }
-        .task { await loadVideos() }
     }
 
     private var videoTable: some View {
@@ -172,10 +196,9 @@ private struct LibraryView: View {
 
             Divider()
             HStack {
-                Button("Select All") {
-                    selectedVideoIDs = Set(videos.map(\.id))
+                Button(selectedVideoIDs.count == videos.count ? "Clear selection" : "Select all") {
+                    selectedVideoIDs = selectedVideoIDs.count == videos.count ? [] : Set(videos.map(\.id))
                 }
-                .disabled(selectedVideoIDs.count == videos.count)
 
                 Text("\(selectedVideoIDs.count) of \(videos.count) selected")
                     .foregroundStyle(.secondary)
@@ -183,10 +206,8 @@ private struct LibraryView: View {
 
                 Spacer()
 
-                Button("Retry Deletion…") { retryDeletion = true }
-                    .help("Review originals from a previous export folder")
                 Button("Continue") {
-                    compressionSelection = videos.filter { selectedVideoIDs.contains($0.id) }
+                    advance { compressionSelection = videos.filter { selectedVideoIDs.contains($0.id) } }
                 }
                 .buttonStyle(.borderedProminent)
                 .disabled(selectedVideoIDs.isEmpty)
@@ -266,7 +287,7 @@ private struct VideoPreview: View {
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
-        .frame(minWidth: 560, idealWidth: 720, minHeight: 360, idealHeight: 480)
+        .frame(minWidth: 560, idealWidth: 720, minHeight: 440, idealHeight: 480)
         .onAppear(perform: loadVideo)
         .onDisappear {
             if let requestID {

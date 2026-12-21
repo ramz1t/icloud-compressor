@@ -19,26 +19,18 @@ Scaling and frame rate conversion still run on the CPU.
 
 ## Export
 
-Check videos, click **Continue**, choose resolution and frame rate, then
-click **Confirm** to review size estimates. **Export Compressed Copies** offers
-two options.
+1. Select videos in Photos and click **Continue**.
+2. Choose your compression options and click **Continue**.
+3. Choose **Save to folder only** to leave Photos unchanged, or **Also add
+   to Photos** to import smaller copies. Pick a folder for the local files.
 
-- **Export to Folder Only** saves compressed videos and metadata locally.
-- **Export and Import into Photos** also imports eligible smaller copies.
-  The app verifies the local imports. Check each copy in iCloud before
-  confirming **Delete Originals**. Deletion syncs across devices.
+Check every imported copy in iCloud before confirming **Delete originals**.
+Deleting affects all synced devices. Choose **Keep originals** if unsure.
+Keep a backup. Compression can reduce quality, and some metadata and album
+memberships may not transfer.
 
-Keep a backup of the originals. Compression can reduce quality, and some
-metadata and album memberships may not transfer.
-
-## Retry deletion after an import
-
-From the library, click **Retry Deletion…** and choose the original
-**Compressed Videos XXXXXXXX** folder. Keep its name, numbered subfolders,
-videos and metadata files intact. The app checks the whole folder regardless
-of row selection. It may download videos to verify them, without re-encoding
-or importing anything. Review the pairs and confirm iCloud sync before deleting.
-If a pair cannot be verified, the whole batch stops.
+The results compare the actual video sizes for completed exports. They
+don’t measure free iCloud space. Click **Start again** to clear the selection.
 
 ## Camera data tracks
 

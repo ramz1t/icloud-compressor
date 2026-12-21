@@ -118,7 +118,8 @@ struct CompressionPlan: Sendable {
         var assetsByID: [LibraryVideo.ID: PHAsset] = [:]
         assets.enumerateObjects { asset, _, _ in assetsByID[asset.localIdentifier] = asset }
         var failures: [String] = []
-        var saved = 0
+        var saved = VideoSizes()
+        var verifiedSizes = VideoSizes()
         var verified: [VerifiedReplacement] = []
 
         for (index, video) in videos.enumerated() {
@@ -167,8 +168,9 @@ struct CompressionPlan: Sendable {
                 encoder.dateEncodingStrategy = .iso8601
                 encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
                 try encoder.encode(metadata).write(to: staged.appendingPathComponent("photos-metadata.json"))
+                let sizes = try VideoSizes.measure(input: input, output: output)
                 try fm.copyItem(at: staged, to: destination.appendingPathComponent(folderName, isDirectory: true))
-                saved += 1
+                saved.add(sizes)
                 if !sidecars.isEmpty {
                     let files = sidecars.joined(separator: ", ")
                     failures.append("\(video.filename) saved locally. Unsupported data tracks were saved separately as \(files) without timing. Photos import and deletion skipped to protect the original.")
@@ -183,6 +185,7 @@ struct CompressionPlan: Sendable {
                         await progress(.init(fileIndex: index, stage: .verifying))
                     }
                     verified.append(replacement)
+                    verifiedSizes.add(sizes)
                 }
             } catch {
                 failures.append("\(video.filename): \(error.localizedDescription)")
@@ -190,7 +193,8 @@ struct CompressionPlan: Sendable {
             await progress(.init(fileIndex: index, stage: .finished))
         }
 
-        return CompressionResult(folder: destination, count: saved, failures: failures, verified: verified)
+        return CompressionResult(folder: destination, exported: saved, failures: failures,
+                                 verified: verified, verifiedSizes: verifiedSizes)
     }
 
     fileprivate static func download(
@@ -366,7 +370,7 @@ struct CompressionProgress: Sendable {
     }
 }
 
-private struct PhotoLibraryMetadata: Codable, Equatable, Sendable {
+private struct PhotoLibraryMetadata: Encodable, Equatable, Sendable {
     let filename: String
     let assetIdentifier: String
     let creationDate: Date?
@@ -390,11 +394,32 @@ private struct PhotoLibraryMetadata: Codable, Equatable, Sendable {
     }
 }
 
+struct VideoSizes: Sendable {
+    private(set) var count = 0
+    private(set) var original: Int64 = 0
+    private(set) var compressed: Int64 = 0
+    var difference: Int64 { original - compressed }
+
+    static func measure(input: URL, output: URL) throws -> Self {
+        guard let before = try input.resourceValues(forKeys: [.fileSizeKey]).fileSize,
+              let after = try output.resourceValues(forKeys: [.fileSizeKey]).fileSize,
+              before > 0, after > 0 else { throw CocoaError(.fileReadUnknown) }
+        return Self(count: 1, original: Int64(before), compressed: Int64(after))
+    }
+
+    mutating func add(_ video: Self) {
+        count += video.count
+        original += video.original
+        compressed += video.compressed
+    }
+}
+
 struct CompressionResult: Sendable {
     let folder: URL
-    let count: Int
+    let exported: VideoSizes
     let failures: [String]
     let verified: [VerifiedReplacement]
+    let verifiedSizes: VideoSizes
 }
 
 private enum CompressionFailure: LocalizedError {
@@ -412,46 +437,6 @@ private enum CompressionFailure: LocalizedError {
         case .sourceMissing: "The original video is no longer available in Photos."
         case .unsupportedExtension(let ext): "Export does not support .\(ext). Supported extensions are .mov, .mp4, and .m4v."
         }
-    }
-}
-
-private struct ExportEntry {
-    let metadata: PhotoLibraryMetadata
-    let copyName: String
-    let output: URL
-
-    static func readBatch(_ folder: URL) throws -> [Self] {
-        let batch = folder.lastPathComponent.suffix(8)
-        let invalid = ReplacementError.stopped("Choose the intact Compressed Videos XXXXXXXX folder from the previous export.")
-        guard folder.lastPathComponent == "Compressed Videos \(batch)",
-              batch.allSatisfy(\.isHexDigit) else { throw invalid }
-        let children = try FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil,
-                                                                    options: .skipsHiddenFiles)
-        guard !children.isEmpty else { throw invalid }
-        let decoder = JSONDecoder()
-        decoder.dateDecodingStrategy = .iso8601
-        var entries: [Self] = []
-        for child in children.sorted(by: { $0.lastPathComponent < $1.lastPathComponent }) {
-            guard try child.resourceValues(forKeys: [.isSymbolicLinkKey]).isSymbolicLink == false else { throw invalid }
-            let contents = try FileManager.default.contentsOfDirectory(atPath: child.path)
-            guard !contents.contains(where: { $0.hasPrefix("data-track-") && $0.hasSuffix(".bin") }) else {
-                throw ReplacementError.stopped("This export contains separate data tracks. Keep the original in Photos.")
-            }
-            let index = child.lastPathComponent.prefix(while: \.isNumber)
-            let json = child.appendingPathComponent("photos-metadata.json")
-            guard let n = Int(index), n > 0, String(n) == index,
-                  try json.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile == true,
-                  let saved = try? decoder.decode(PhotoLibraryMetadata.self, from: Data(contentsOf: json)),
-                  !saved.filename.contains("/") else { throw invalid }
-            let file = saved.filename as NSString
-            let stem = file.deletingPathExtension
-            let ext = file.pathExtension.isEmpty ? "mov" : file.pathExtension
-            let output = child.appendingPathComponent("\(stem).\(ext)")
-            guard child.lastPathComponent == "\(index)-\(stem)",
-                  try output.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile == true else { throw invalid }
-            entries.append(Self(metadata: saved, copyName: "\(stem)-compressed-\(batch)-\(index).\(ext)", output: output))
-        }
-        return entries
     }
 }
 
@@ -614,65 +599,6 @@ struct VerifiedReplacement: Sendable {
         else { throw ReplacementError.unverified(name) }
 
         return resource
-    }
-
-    static func recover(from folder: URL) async throws -> [Self] {
-        let scoped = folder.startAccessingSecurityScopedResource()
-        defer { if scoped { folder.stopAccessingSecurityScopedResource() } }
-        let entries = try ExportEntry.readBatch(folder)
-        let videos = Dictionary(grouping: VideoLibrary.fetchVideos(), by: \.filename)
-        var pairs: [Self] = []
-        for entry in entries {
-            try Task.checkCancellation()
-            guard let matches = videos[entry.copyName], matches.count == 1,
-                  let copy = fetch(matches[0].id) else {
-                throw ReplacementError.stopped("Expected exactly one copy named \(entry.copyName) in Photos.")
-            }
-            pairs.append(try await recover(entry, copy: copy))
-        }
-        try checkIDs(pairs)
-        return pairs
-    }
-
-    private static func recover(_ entry: ExportEntry, copy: PHAsset) async throws -> Self {
-        let saved = entry.metadata
-        guard let asset = fetch(saved.assetIdentifier), asset.canPerform(.delete),
-              let source = PHAssetResource.assetResources(for: asset).first(where: { $0.type == .video }),
-              VideoLibrary.videoFilename(source) == saved.filename else {
-            throw ReplacementError.stopped("Cannot find a deletable original for \(saved.filename).")
-        }
-        let current = PhotoLibraryMetadata(asset: asset, filename: saved.filename)
-        // The original sidecar stores ISO 8601 dates at whole-second precision.
-        var expected = saved
-        expected.modificationDate = current.modificationDate
-        let encoder = JSONEncoder()
-        encoder.dateEncodingStrategy = .iso8601
-        encoder.outputFormatting = .sortedKeys
-        guard try encoder.encode(current) == encoder.encode(expected) else {
-            throw ReplacementError.stopped("Original metadata changed for \(saved.filename).")
-        }
-
-        let name = entry.copyName
-        let resource = try checkCopy(copy, original: asset, name: name, newDuration: asset.duration)
-        let fm = FileManager.default
-        let scratch = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-        try fm.createDirectory(at: scratch, withIntermediateDirectories: false)
-        defer { try? fm.removeItem(at: scratch) }
-        let input = scratch.appendingPathComponent("source").appendingPathExtension(entry.output.pathExtension)
-        let output = scratch.appendingPathComponent("copy").appendingPathExtension(entry.output.pathExtension)
-        try await CompressionPlan.download(resource, to: output) { _ in }
-        let hash = try digest(output)
-        guard try hash == digest(entry.output) else { throw ReplacementError.unverified(name) }
-        try await CompressionPlan.download(source, to: input) { _ in }
-        let duration = try await validateEncoding(input: input, output: output)
-        guard abs(copy.duration - duration) <= 0.1 else { throw ReplacementError.unverified(name) }
-        let pair = Self(originalName: saved.filename, importedName: name,
-                        original: Snapshot(metadata: current, albums: Snapshot.albumIDs(asset), digest: try digest(input)),
-                        imported: Snapshot(metadata: PhotoLibraryMetadata(asset: copy, filename: name),
-                                           albums: Snapshot.albumIDs(copy), digest: hash))
-        _ = try pair.original.inspect(original: true)
-        _ = try pair.imported.inspect(original: false)
-        return pair
     }
 
     private static func fetch(_ id: String) -> PHAsset? {
