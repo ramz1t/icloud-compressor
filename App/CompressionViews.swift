@@ -97,21 +97,8 @@ struct CompressionReviewView: View {
             } else {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 16) {
-                        let rate = plan.settings.frameRate.map { "\($0) fps" } ?? "Original frame rate"
-                        Text("\(plan.videos.count) selected  ·  \(plan.settings.resolution.title)  ·  \(rate)")
+                        Text(selectionSummary)
                             .font(.headline)
-                        HStack(spacing: 10) {
-                            if let current = total(estimated: false) {
-                                Text(current)
-                                Image(systemName: "arrow.right")
-                            }
-                            if let estimate = total(estimated: true) {
-                                Text("About \(estimate) after compression")
-                            } else {
-                                Text("Estimated size unavailable")
-                            }
-                        }
-                        .foregroundStyle(.secondary)
                         Text("Choose where to save your videos. We’ll download them from Photos and make smaller copies.")
                         HStack(alignment: .top, spacing: 16) {
                             choice("Save to folder only", icon: "folder.fill", photos: false,
@@ -121,18 +108,6 @@ struct CompressionReviewView: View {
                         }
                         Text("Keep a backup. Compression can reduce quality and some details may be lost.")
                             .foregroundStyle(.secondary)
-                        DisclosureGroup("Size estimates by video") {
-                            Table(plan.videos) {
-                                TableColumn("Video", value: \.filename)
-                                TableColumn("Original") { video in
-                                    Text(video.fileSizeBytes.map { bytes(Int64($0)) } ?? "Unknown")
-                                }
-                                TableColumn("Estimated copy") { video in
-                                    Text(plan.settings.estimatedByteCount(for: video).map(bytes) ?? "Unknown")
-                                }
-                            }
-                            .frame(height: 160)
-                        }
                         if let exportError {
                             Text(exportError).foregroundStyle(.red).textSelection(.enabled)
                         }
@@ -194,12 +169,19 @@ struct CompressionReviewView: View {
         .buttonStyle(DestinationButtonStyle())
     }
 
-    private func total(estimated: Bool) -> String? {
+    private var selectionSummary: String {
+        let count = plan.videos.count
+        let files = count == 1 ? "1 file" : "\(count) files"
+        let size = totalSize.map { " (\($0) total)" } ?? ""
+        let rate = plan.settings.frameRate.map { "at \($0) fps" } ?? "with the original frame rate"
+        return "You selected \(files)\(size) to export in \(plan.settings.resolution.title) \(rate)."
+    }
+
+    private var totalSize: String? {
         var sum: Int64 = 0
         for video in plan.videos {
-            let size = estimated ? plan.settings.estimatedByteCount(for: video) : video.fileSizeBytes.map(Int64.init)
-            guard let size else { return nil }
-            let (next, overflow) = sum.addingReportingOverflow(size)
+            guard let size = video.fileSizeBytes else { return nil }
+            let (next, overflow) = sum.addingReportingOverflow(Int64(size))
             guard !overflow else { return nil }
             sum = next
         }

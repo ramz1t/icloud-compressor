@@ -40,12 +40,6 @@ struct CompressionSettings: Sendable {
         return Int(min(target, max(200_000, reducedRate)))
     }
 
-    func estimatedByteCount(for video: LibraryVideo) -> Int64? {
-        let bytes = video.duration * Double(videoBitRate(for: video) + estimatedAudioBitsPerSecond) / 8
-        guard bytes.isFinite, bytes > 0, bytes < Double(Int64.max) else { return nil }
-        return Int64(bytes.rounded())
-    }
-
     func ffmpegArguments(for video: LibraryVideo, input: URL, output: URL, threads: Int) throws -> [String] {
         let container: String
         switch output.pathExtension.lowercased() {
