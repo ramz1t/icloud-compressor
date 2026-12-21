@@ -61,7 +61,7 @@ struct CompressionSettings: Sendable {
         let filter = frameRate.map { "\(scale),fps=\($0)" } ?? scale
         let threadCount = String(threads)
         return [
-            "-nostdin", "-hide_banner", "-loglevel", "error", "-n",
+            "-nostdin", "-hide_banner", "-loglevel", "level+info", "-n",
             "-threads", threadCount, "-filter_threads", threadCount, "-i", input.path,
             "-map", "0", "-map_metadata", "0", "-map_chapters", "0", "-c", "copy",
             "-filter:V:0", filter, "-fps_mode:V:0", "passthrough",
@@ -149,8 +149,8 @@ struct CompressionPlan: Sendable {
                 arguments.insert(contentsOf: camera.ffmpegArguments, at: arguments.count - 1)
                 let sourceDuration = try? await AVURLAsset(url: input).load(.duration).seconds
                 let duration = sourceDuration.flatMap { $0.isFinite && $0 > 0 ? $0 : nil } ?? video.duration
-                try await Self.run(
-                    ffmpeg, arguments: arguments, duration: duration,
+                let sidecars = try await Self.encode(
+                    ffmpeg, arguments: arguments, output: output, duration: duration,
                     errorLog: scratch.appendingPathComponent("ffmpeg-errors.log")
                 ) { fraction in
                     await progress(.init(fileIndex: index, stage: .encoding, fraction: fraction))
@@ -165,6 +165,11 @@ struct CompressionPlan: Sendable {
                 try encoder.encode(metadata).write(to: staged.appendingPathComponent("photos-metadata.json"))
                 try fm.copyItem(at: staged, to: destination.appendingPathComponent(folderName, isDirectory: true))
                 saved += 1
+                if !sidecars.isEmpty {
+                    let files = sidecars.joined(separator: ", ")
+                    failures.append("\(video.filename) saved locally. Unsupported data tracks were saved separately as \(files) without timing. Photos import and deletion skipped to protect the original.")
+                    continue
+                }
                 if importIntoPhotos {
                     await progress(.init(fileIndex: index, stage: .importing))
                     let name = "\(filename)-compressed-\(batch.prefix(8))-\(index + 1).\(output.pathExtension)"
@@ -200,6 +205,46 @@ struct CompressionPlan: Sendable {
                     continuation.resume(returning: ())
                 }
             }
+        }
+    }
+
+    // Keep the all-stream export whenever possible. On an MP4 header failure,
+    // the initial 1:1 mapping lets us check the rejected index against the input.
+    static func encode(
+        _ ffmpeg: URL, arguments: [String], output: URL, duration: Double,
+        errorLog: URL, progress: (Double) async -> Void
+    ) async throws -> [String] {
+        do {
+            try await run(ffmpeg, arguments: arguments, duration: duration, errorLog: errorLog, progress: progress)
+            return []
+        } catch CompressionFailure.ffmpegFailed(let message) {
+            let failure = CompressionFailure.ffmpegFailed(message)
+            guard ["mp4", "m4v"].contains(output.pathExtension.lowercased()),
+                  let rejected = message.firstMatch(of: #/Could not find tag for codec none in stream #([0-9]+),/#),
+                  let map = arguments.firstIndex(of: "-map"), arguments[map + 1] == "0",
+                  let noOverwrite = arguments.firstIndex(of: "-n") else { throw failure }
+
+            let log = try FileHandle(forReadingFrom: errorLog)
+            defer { try? log.close() }
+            let header = String(decoding: try log.read(upToCount: 65536) ?? Data(), as: UTF8.self)
+                .components(separatedBy: "Stream mapping:")[0]
+            let tracks = header.split(separator: "\n").compactMap { line in
+                line.firstMatch(of: #/^\[info\]   Stream #0:([0-9]+)(?:\[[^\]]+\])?(?:\([^)]*\))?: Data: none\b/#)
+                    .map { String($0.1) }
+            }
+            guard tracks.contains(String(rejected.1)), Set(tracks).count == tracks.count else { throw failure }
+
+            var retry = arguments
+            // The failed header left a partial file in this export's private staging directory.
+            retry[noOverwrite] = "-y"
+            retry.insert(contentsOf: tracks.flatMap { ["-map", "-0:\($0)"] }, at: map + 2)
+            let files = tracks.map { "data-track-\($0).bin" }
+            for (track, file) in zip(tracks, files) {
+                let url = output.deletingLastPathComponent().appendingPathComponent(file)
+                retry += ["-map", "0:\(track)", "-c", "copy", "-f", "data", url.path]
+            }
+            try await run(ffmpeg, arguments: retry, duration: duration, errorLog: errorLog, progress: progress)
+            return files
         }
     }
 
@@ -244,7 +289,10 @@ struct CompressionPlan: Sendable {
             let end = try errors.seekToEnd()
             try errors.seek(toOffset: end > 3000 ? end - 3000 : 0)
             let messages = try errors.read(upToCount: 3000) ?? Data()
-            throw CompressionFailure.ffmpegFailed(String(decoding: messages, as: UTF8.self))
+            let diagnostics = String(decoding: messages, as: UTF8.self).split(separator: "\n")
+                .filter { $0.contains("[error]") || $0.contains("[fatal]") || $0.contains("[panic]") }
+                .joined(separator: "\n")
+            throw CompressionFailure.ffmpegFailed(diagnostics.isEmpty ? "FFmpeg exited with status \(process.terminationStatus)." : diagnostics)
         }
     }
 }
@@ -331,10 +379,14 @@ private struct ExportEntry {
         decoder.dateDecodingStrategy = .iso8601
         var entries: [Self] = []
         for child in children.sorted(by: { $0.lastPathComponent < $1.lastPathComponent }) {
+            guard try child.resourceValues(forKeys: [.isSymbolicLinkKey]).isSymbolicLink == false else { throw invalid }
+            let contents = try FileManager.default.contentsOfDirectory(atPath: child.path)
+            guard !contents.contains(where: { $0.hasPrefix("data-track-") && $0.hasSuffix(".bin") }) else {
+                throw ReplacementError.stopped("This export contains separate data tracks. Keep the original in Photos.")
+            }
             let index = child.lastPathComponent.prefix(while: \.isNumber)
             let json = child.appendingPathComponent("photos-metadata.json")
             guard let n = Int(index), n > 0, String(n) == index,
-                  try child.resourceValues(forKeys: [.isSymbolicLinkKey]).isSymbolicLink == false,
                   try json.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile == true,
                   let saved = try? decoder.decode(PhotoLibraryMetadata.self, from: Data(contentsOf: json)),
                   !saved.filename.contains("/") else { throw invalid }

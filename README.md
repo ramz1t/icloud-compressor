@@ -32,3 +32,10 @@ videos and metadata files intact. The app checks the whole folder regardless
 of row selection. It may download videos to verify them, without re-encoding
 or importing anything. Review the pairs and confirm iCloud sync before deleting.
 If a pair cannot be verified, the whole batch stops.
+
+## Unsupported MP4 data tracks
+
+If FFmpeg rejects an unrecognized data track in MP4 or M4V, the app retries
+the local export and saves those tracks as separate `data-track-N.bin` files.
+They contain raw payloads without packet timing. Keep the original for complete
+metadata. The app skips Photos import and deletion for these videos.
