@@ -85,19 +85,14 @@ private struct LibraryView: View {
             }
 
             Button {
-                showAbout.toggle()
+                showAbout = true
             } label: {
                 Label("About icloud-compressor", systemImage: "info.circle")
             }
             .labelStyle(.iconOnly)
-            .help("About icloud-compressor")
-            .popover(isPresented: $showAbout, arrowEdge: .top) {
-                VStack(spacing: 8) {
-                    Text("Made by Ramz1").font(.headline)
-                    Link("GitHub", destination: URL(string: "https://github.com/ramz1t/icloud-compressor")!)
-                }
-                .padding(20)
-            }
+        }
+        .sheet(isPresented: $showAbout) {
+            AboutView()
         }
         .sheet(item: $previewVideo) { video in
             VideoPreview(video: video)
@@ -269,6 +264,40 @@ private struct LibraryView: View {
         if let previewRowID, !visibleVideoIDs.contains(previewRowID) {
             self.previewRowID = nil
         }
+    }
+}
+
+private struct AboutView: View {
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        VStack(spacing: 16) {
+            Image(nsImage: NSApp.applicationIconImage)
+                .resizable()
+                .scaledToFit()
+                .frame(width: 84, height: 84)
+                .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
+                .accessibilityHidden(true)
+            VStack(spacing: 4) {
+                Text("icloud-compressor").font(.title.bold())
+                if let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String {
+                    Text("Version \(version)").foregroundStyle(.secondary)
+                }
+            }
+            Text("This app uses [FFmpeg](https://ffmpeg.org/) to compress videos from Apple Photos on your Mac. Save the copies to a folder or add them back to Photos.")
+                .multilineTextAlignment(.center)
+                .fixedSize(horizontal: false, vertical: true)
+            HStack(spacing: 10) {
+                Text("Made by Ramz1").foregroundStyle(.secondary)
+                Divider().frame(height: 14)
+                Link("GitHub", destination: URL(string: "https://github.com/ramz1t/icloud-compressor")!)
+            }
+            Button("Done") { dismiss() }
+                .keyboardShortcut(.defaultAction)
+                .buttonStyle(.borderedProminent)
+        }
+        .padding(28)
+        .frame(width: 400)
     }
 }
 
