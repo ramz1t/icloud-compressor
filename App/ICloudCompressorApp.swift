@@ -152,6 +152,8 @@ private struct LibraryView: View {
                     }
                     .buttonStyle(.borderedProminent)
                 }
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
                 ContentUnavailableView(
                     "Photos Access Unavailable",
