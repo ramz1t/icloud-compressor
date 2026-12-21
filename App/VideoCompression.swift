@@ -228,22 +228,38 @@ struct CompressionPlan: Sendable {
             defer { try? log.close() }
             let header = String(decoding: try log.read(upToCount: 65536) ?? Data(), as: UTF8.self)
                 .components(separatedBy: "Stream mapping:")[0]
-            let tracks = header.split(separator: "\n").compactMap { line in
-                line.firstMatch(of: #/^\[info\]   Stream #0:([0-9]+)(?:\[[^\]]+\])?(?:\([^)]*\))?: Data: none\b/#)
+            let dataStreams = header.split(separator: "\n").compactMap { line in
+                line.firstMatch(of: #/^\[info\]   Stream #0:([0-9]+)(?:\[[^\]]+\])?(?:\([^)]*\))?: Data: /#)
                     .map { String($0.1) }
             }
-            guard tracks.contains(String(rejected.1)), Set(tracks).count == tracks.count else { throw failure }
+            guard dataStreams.contains(String(rejected.1)), Set(dataStreams).count == dataStreams.count,
+                  let inputFlag = arguments.firstIndex(of: "-i") else { throw failure }
+            let input = URL(fileURLWithPath: arguments[inputFlag + 1])
+            let tracks = dataStreams.compactMap(Int.init)
+            guard tracks.count == dataStreams.count else { throw failure }
 
             var retry = arguments
             // The failed header left a partial file in this export's private staging directory.
             retry[noOverwrite] = "-y"
             retry.insert(contentsOf: tracks.flatMap { ["-map", "-0:\($0)"] }, at: map + 2)
+            if let scale = try? CameraMetadata.movieTimescale(input) {
+                let options = ["-write_tmcd", "0", "-movie_timescale", String(scale)]
+                retry.insert(contentsOf: options, at: retry.count - 1)
+            }
             let files = tracks.map { "data-track-\($0).bin" }
-            for (track, file) in zip(tracks, files) {
-                let url = output.deletingLastPathComponent().appendingPathComponent(file)
+            let scratch = errorLog.deletingLastPathComponent()
+            let payloads = files.map { _ in scratch.appendingPathComponent(UUID().uuidString) }
+            defer { for url in payloads { try? FileManager.default.removeItem(at: url) } }
+            for (track, url) in zip(tracks, payloads) {
                 retry += ["-map", "0:\(track)", "-c", "copy", "-f", "data", url.path]
             }
             try await run(ffmpeg, arguments: retry, duration: duration, errorLog: errorLog, progress: progress)
+            if try CameraMetadata.restoreDataTracks(input: input, output: output, tracks: tracks, payloads: payloads) {
+                return []
+            }
+            for (url, file) in zip(payloads, files) {
+                try FileManager.default.moveItem(at: url, to: output.deletingLastPathComponent().appendingPathComponent(file))
+            }
             return files
         }
     }
@@ -265,6 +281,11 @@ struct CompressionPlan: Sendable {
         process.arguments = ["-nostats", "-stats_period", "0.25", "-progress", "pipe:1"] + arguments
         process.standardError = errors
         process.standardOutput = reports
+        let (exit, completion) = AsyncStream<Int32>.makeStream()
+        process.terminationHandler = { finished in
+            completion.yield(finished.terminationStatus)
+            completion.finish()
+        }
         do {
             try process.run()
         } catch {
@@ -274,7 +295,6 @@ struct CompressionPlan: Sendable {
         defer {
             if process.isRunning {
                 process.terminate()
-                process.waitUntilExit()
             }
         }
         for try await line in reports.fileHandleForReading.bytes.lines {
@@ -284,15 +304,16 @@ struct CompressionPlan: Sendable {
             let fraction = Double(microseconds) / 1_000_000 / duration
             await progress(min(0.99, max(0, fraction)))
         }
-        process.waitUntilExit()
-        guard process.terminationStatus == 0 else {
+        var statuses = exit.makeAsyncIterator()
+        guard let status = await statuses.next() else { throw CancellationError() }
+        guard status == 0 else {
             let end = try errors.seekToEnd()
             try errors.seek(toOffset: end > 3000 ? end - 3000 : 0)
             let messages = try errors.read(upToCount: 3000) ?? Data()
             let diagnostics = String(decoding: messages, as: UTF8.self).split(separator: "\n")
                 .filter { $0.contains("[error]") || $0.contains("[fatal]") || $0.contains("[panic]") }
                 .joined(separator: "\n")
-            throw CompressionFailure.ffmpegFailed(diagnostics.isEmpty ? "FFmpeg exited with status \(process.terminationStatus)." : diagnostics)
+            throw CompressionFailure.ffmpegFailed(diagnostics.isEmpty ? "FFmpeg exited with status \(status)." : diagnostics)
         }
     }
 }

@@ -33,9 +33,14 @@ of row selection. It may download videos to verify them, without re-encoding
 or importing anything. Review the pairs and confirm iCloud sync before deleting.
 If a pair cannot be verified, the whole batch stops.
 
-## Unsupported MP4 data tracks
+## Camera data tracks
 
-If FFmpeg rejects an unrecognized data track in MP4 or M4V, the app retries
-the local export and saves those tracks as separate `data-track-N.bin` files.
-They contain raw payloads without packet timing. Keep the original for complete
-metadata. The app skips Photos import and deletion for these videos.
+When FFmpeg rejects an MP4 or M4V data track, the app tries to restore the
+original data tracks, including their sample timing, inside the compressed file.
+This supports nonfragmented movies with data tracks after the audio and video
+and up to 128 MiB of track payloads. The app checks each chunk against the
+source before allowing the usual Photos import and verification.
+
+If the layout cannot be verified, the app keeps the export local and saves
+raw data in separate `data-track-N.bin` files without timing. Keep the original.
+Earlier exports with separate files need a new export from the original.
