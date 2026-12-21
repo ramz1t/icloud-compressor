@@ -25,6 +25,7 @@ struct StepHeader: View {
 struct CompressionSettingsView: View {
     let videoCount: Int
     @Binding var settings: CompressionSettings
+    let onBack: () -> Void
     let onConfirm: () -> Void
 
     var body: some View {
@@ -52,6 +53,7 @@ struct CompressionSettingsView: View {
             .formStyle(.grouped)
             Divider()
             HStack {
+                Button("Back", action: onBack)
                 Text("\(videoCount) selected").foregroundStyle(.secondary)
                 Spacer()
                 Button("Continue", action: onConfirm)
@@ -69,6 +71,7 @@ private func bytes(_ value: Int64) -> String {
 
 struct CompressionReviewView: View {
     let plan: CompressionPlan
+    let onBack: () -> Void
     let finish: (ExportSummary) -> Void
 
     @State private var importIntoPhotos = false
@@ -139,6 +142,12 @@ struct CompressionReviewView: View {
                     .padding(.bottom, 20)
                     .frame(maxWidth: .infinity)
                 }
+                Divider()
+                HStack {
+                    Button("Back", action: onBack)
+                    Spacer()
+                }
+                .padding(16)
             }
         }
         .fileImporter(isPresented: $showFolderPicker, allowedContentTypes: [.folder]) { selection in
@@ -247,12 +256,11 @@ struct CompressionReviewView: View {
 
     private func resolveDeletion() {
         guard let result else { return }
-        var summary = ExportSummary(result: result, selected: plan.videos.count, photos: importIntoPhotos)
+        var summary = ExportSummary(result: result, selected: plan.videos.count)
         guard confirmedDeletion else { return finish(summary) }
         Task {
             do {
                 try await VerifiedReplacement.deleteOriginals(result.verified)
-                summary.deleted = true
             } catch {
                 summary.deletionError = error.localizedDescription
             }
@@ -310,8 +318,6 @@ private struct DeletionWarning: View {
 struct ExportSummary {
     let result: CompressionResult
     let selected: Int
-    let photos: Bool
-    var deleted = false
     var deletionError: String?
 
     var issues: [String] { result.failures + [deletionError].compactMap { $0 } }
@@ -342,6 +348,14 @@ struct SuccessView: View {
                 .font(.largeTitle.bold()).padding(.top, 8)
             Text("\(sizes.count) of \(summary.selected) saved to \(result.folder.lastPathComponent)")
                 .foregroundStyle(.secondary).padding(.top, 6).textSelection(.enabled)
+            if !summary.issues.isEmpty {
+                ScrollView {
+                    Text(summary.issues.joined(separator: "\n"))
+                        .foregroundStyle(.secondary).textSelection(.enabled)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .frame(maxHeight: 80).padding(.top, 10)
+            }
             if sizes.count > 0 {
                 HStack(spacing: 28) {
                     metric("Originals", bytes(sizes.original))
@@ -353,23 +367,6 @@ struct SuccessView: View {
                 .padding(18)
                 .background(.quaternary, in: RoundedRectangle(cornerRadius: 16))
                 .padding(.vertical, 16)
-            }
-            if summary.deleted {
-                Text("\(result.verified.count) originals deleted. Replacements are \(bytes(result.verifiedSizes.difference)) smaller.")
-            } else if summary.deletionError != nil {
-                Text("Deletion couldn’t be confirmed. Check Photos.")
-            } else if summary.photos {
-                Text("\(result.verified.count) copies verified in Photos. All originals kept.")
-            } else {
-                Text("Photos is unchanged. All originals kept.")
-            }
-            if !summary.issues.isEmpty {
-                ScrollView {
-                    Text(summary.issues.joined(separator: "\n"))
-                        .foregroundStyle(.secondary).textSelection(.enabled)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                }
-                .frame(maxHeight: 80).padding(.top, 10)
             }
             Spacer(minLength: 12)
             Button("Start again", action: startAgain)

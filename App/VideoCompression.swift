@@ -119,7 +119,6 @@ struct CompressionPlan: Sendable {
         assets.enumerateObjects { asset, _, _ in assetsByID[asset.localIdentifier] = asset }
         var failures: [String] = []
         var saved = VideoSizes()
-        var verifiedSizes = VideoSizes()
         var verified: [VerifiedReplacement] = []
 
         for (index, video) in videos.enumerated() {
@@ -185,7 +184,6 @@ struct CompressionPlan: Sendable {
                         await progress(.init(fileIndex: index, stage: .verifying))
                     }
                     verified.append(replacement)
-                    verifiedSizes.add(sizes)
                 }
             } catch {
                 failures.append("\(video.filename): \(error.localizedDescription)")
@@ -194,7 +192,7 @@ struct CompressionPlan: Sendable {
         }
 
         return CompressionResult(folder: destination, exported: saved, failures: failures,
-                                 verified: verified, verifiedSizes: verifiedSizes)
+                                 verified: verified)
     }
 
     fileprivate static func download(
@@ -419,7 +417,6 @@ struct CompressionResult: Sendable {
     let exported: VideoSizes
     let failures: [String]
     let verified: [VerifiedReplacement]
-    let verifiedSizes: VideoSizes
 }
 
 private enum CompressionFailure: LocalizedError {

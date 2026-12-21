@@ -16,6 +16,7 @@ struct ICloudCompressorApp: App {
 
 private struct LibraryView: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var movingBack = false
     @State private var summary: ExportSummary?
     @State private var access: PHAuthorizationStatus = .notDetermined
     @State private var videos: [LibraryVideo] = []
@@ -40,22 +41,26 @@ private struct LibraryView: View {
         ZStack {
             if let summary {
                 SuccessView(summary: summary, startAgain: startAgain)
-                    .transition(.push(from: .trailing))
+                    .transition(.push(from: movingBack ? .leading : .trailing))
             } else if let compressionPlan {
-                CompressionReviewView(plan: compressionPlan) { outcome in
-                    advance { summary = outcome }
+                CompressionReviewView(plan: compressionPlan, onBack: {
+                    navigate(back: true) { self.compressionPlan = nil }
+                }) { outcome in
+                    navigate { summary = outcome }
                 }
-                .transition(.push(from: .trailing))
+                .transition(.push(from: movingBack ? .leading : .trailing))
             } else if !compressionSelection.isEmpty {
-                CompressionSettingsView(videoCount: compressionSelection.count, settings: $compressionSettings) {
-                    advance {
+                CompressionSettingsView(videoCount: compressionSelection.count, settings: $compressionSettings, onBack: {
+                    navigate(back: true) { compressionSelection = [] }
+                }) {
+                    navigate {
                         compressionPlan = CompressionPlan(videos: compressionSelection, settings: compressionSettings)
                     }
                 }
-                .transition(.push(from: .trailing))
+                .transition(.push(from: movingBack ? .leading : .trailing))
             } else {
                 library
-                    .transition(.push(from: .trailing))
+                    .transition(.push(from: movingBack ? .leading : .trailing))
             }
         }
         .clipped()
@@ -87,7 +92,8 @@ private struct LibraryView: View {
         .task { await loadVideos() }
     }
 
-    private func advance(_ change: () -> Void) {
+    private func navigate(back: Bool = false, _ change: () -> Void) {
+        movingBack = back
         withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.32), change)
     }
 
@@ -95,6 +101,7 @@ private struct LibraryView: View {
         var transaction = Transaction(animation: nil)
         transaction.disablesAnimations = true
         withTransaction(transaction) {
+            movingBack = false
             summary = nil
             compressionPlan = nil
             compressionSelection = []
@@ -111,6 +118,7 @@ private struct LibraryView: View {
             StepHeader(number: 1, title: "Select videos")
             if isLoading {
                 ProgressView("Loading videos…")
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else if access == .authorized {
                 if videos.isEmpty {
                     ContentUnavailableView("No Videos", systemImage: "video")
@@ -136,6 +144,7 @@ private struct LibraryView: View {
                 )
             }
         }
+        .frame(maxHeight: .infinity, alignment: .top)
     }
 
     private var videoTable: some View {
@@ -207,7 +216,7 @@ private struct LibraryView: View {
                 Spacer()
 
                 Button("Continue") {
-                    advance { compressionSelection = videos.filter { selectedVideoIDs.contains($0.id) } }
+                    navigate { compressionSelection = videos.filter { selectedVideoIDs.contains($0.id) } }
                 }
                 .buttonStyle(.borderedProminent)
                 .disabled(selectedVideoIDs.isEmpty)
