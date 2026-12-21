@@ -4,6 +4,22 @@
 	classes = {};
 	objectVersion = 56;
 	objects = {
+		A1000000000000000000001B /* Assets.xcassets */ = {
+			isa = PBXFileReference;
+			lastKnownFileType = folder.assetcatalog;
+			path = Assets.xcassets;
+			sourceTree = "<group>";
+		};
+		A1000000000000000000001C /* Assets.xcassets in Resources */ = {
+			isa = PBXBuildFile;
+			fileRef = A1000000000000000000001B /* Assets.xcassets */;
+		};
+		A1000000000000000000001D /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (A1000000000000000000001C /* Assets.xcassets in Resources */);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 		A10000000000000000000019 /* CameraMetadata.swift in Sources */ = {
 			isa = PBXBuildFile;
 			fileRef = A1000000000000000000001A /* CameraMetadata.swift */;
@@ -80,6 +96,7 @@
 			isa = PBXGroup;
 			children = (
 				A10000000000000000000013 /* App.xcconfig */,
+				A1000000000000000000001B /* Assets.xcassets */,
 				A10000000000000000000003 /* ICloudCompressorApp.swift */,
 				A10000000000000000000016 /* VideoCompression.swift */,
 				A1000000000000000000001A /* CameraMetadata.swift */,
@@ -121,6 +138,7 @@
 			buildConfigurationList = A1000000000000000000000E;
 			buildPhases = (
 				A1000000000000000000000A /* Sources */,
+				A1000000000000000000001D /* Resources */,
 				A10000000000000000000018 /* Embed FFmpeg */,
 			);
 			buildRules = ();
