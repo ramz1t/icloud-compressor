@@ -112,6 +112,9 @@ struct CompressionReviewView: View {
                         .frame(maxHeight: 75)
                     }
                 }
+                if deleting {
+                    ProgressView("Rechecking originals and copies before deletion. Videos may download from iCloud.")
+                }
                 if let exportError {
                     Text(exportError)
                         .foregroundStyle(.red)

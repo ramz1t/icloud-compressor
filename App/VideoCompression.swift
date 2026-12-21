@@ -1,4 +1,5 @@
 import AVFoundation
+import CryptoKit
 import Foundation
 import Photos
 
@@ -183,7 +184,7 @@ struct CompressionPlan: Sendable {
         return CompressionResult(folder: destination, count: saved, failures: failures, verified: verified)
     }
 
-    private static func download(
+    fileprivate static func download(
         _ resource: PHAssetResource,
         to url: URL,
         progress: @escaping @Sendable (Double) -> Void
@@ -264,11 +265,11 @@ struct CompressionProgress: Sendable {
     }
 }
 
-private struct PhotoLibraryMetadata: Encodable {
+private struct PhotoLibraryMetadata: Encodable, Equatable, Sendable {
     let filename: String
     let assetIdentifier: String
     let creationDate: Date?
-    let modificationDate: Date?
+    var modificationDate: Date?
     let latitude: Double?
     let longitude: Double?
     let altitude: Double?
@@ -316,10 +317,75 @@ private enum CompressionFailure: LocalizedError {
 struct VerifiedReplacement: Sendable {
     let originalName: String
     let importedName: String
-    private let originalID: String
-    private let importedID: String
-    private let originalVersion: Date?
-    private let importedVersion: Date?
+    private struct Snapshot: Sendable {
+        let metadata: PhotoLibraryMetadata
+        let albums: Set<String>
+        let digest: SHA256.Digest
+
+        static func albumIDs(_ asset: PHAsset) -> Set<String> {
+            var ids = Set<String>()
+            PHAssetCollection.fetchAssetCollectionsContaining(asset, with: .album, options: nil)
+                .enumerateObjects { album, _, _ in
+                    if album.assetCollectionSubtype == .albumRegular { ids.insert(album.localIdentifier) }
+                }
+            return ids
+        }
+
+        func inspect(original: Bool) throws -> (PHAsset, PHAssetResource) {
+            let label = (original ? "Original " : "Compressed copy ") + metadata.filename
+            guard let asset = VerifiedReplacement.fetch(metadata.assetIdentifier) else {
+                throw ReplacementError.stopped("\(label) is unavailable in Photos.")
+            }
+            guard !original || asset.canPerform(.delete) else {
+                throw ReplacementError.stopped("Photos does not allow deletion of \(metadata.filename).")
+            }
+            let resources = PHAssetResource.assetResources(for: asset)
+            guard asset.mediaType == .video,
+                  !resources.contains(where: { $0.type == .adjustmentData || $0.type == .fullSizeVideo }),
+                  let video = resources.first(where: { $0.type == .video }) else {
+                throw ReplacementError.stopped("\(label) was edited or its video resource is unavailable.")
+            }
+            var current = PhotoLibraryMetadata(asset: asset, filename: metadata.filename)
+            current.modificationDate = metadata.modificationDate
+            guard current == metadata, Self.albumIDs(asset) == albums else {
+                throw ReplacementError.stopped("\(label) has different metadata or album membership.")
+            }
+            return (asset, video)
+        }
+
+        func validate(original: Bool) async throws -> PHAsset {
+            let (asset, video) = try inspect(original: original)
+            if let date = metadata.modificationDate, date == asset.modificationDate { return asset }
+
+            // A new timestamp alone cannot tell us whether the video bytes changed.
+            let temp = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+            defer { try? FileManager.default.removeItem(at: temp) }
+            let current: SHA256.Digest
+            do {
+                try await CompressionPlan.download(video, to: temp) { _ in }
+                current = try VerifiedReplacement.digest(temp)
+            } catch {
+                throw ReplacementError.stopped("Could not recheck \(metadata.filename). \(error.localizedDescription)")
+            }
+            guard current == digest else {
+                throw ReplacementError.stopped("Video content changed for \(metadata.filename).")
+            }
+            return asset
+        }
+    }
+
+    private let original: Snapshot
+    private let imported: Snapshot
+
+    static func digest(_ url: URL) throws -> SHA256.Digest {
+        let file = try FileHandle(forReadingFrom: url)
+        defer { try? file.close() }
+        var hash = SHA256()
+        while let chunk = try file.read(upToCount: 1024 * 1024), !chunk.isEmpty {
+            hash.update(data: chunk)
+        }
+        return hash.finalize()
+    }
 
     static func create(
         original: PHAsset, originalName: String, input: URL, output: URL, name: String,
@@ -349,6 +415,9 @@ struct VerifiedReplacement: Sendable {
         }
 
         let albums = PHAssetCollection.fetchAssetCollectionsContaining(original, with: .album, options: nil)
+        let originalSnapshot = Snapshot(metadata: PhotoLibraryMetadata(asset: original, filename: originalName),
+                                        albums: Snapshot.albumIDs(original), digest: try digest(input))
+        let outputDigest = try digest(output)
         var newID: String?
         try await PHPhotoLibrary.shared().performChanges {
             let request = PHAssetCreationRequest.forAsset()
@@ -386,12 +455,13 @@ struct VerifiedReplacement: Sendable {
         } catch {
             throw ReplacementError.unverified(name)
         }
-        guard FileManager.default.contentsEqual(atPath: output.path, andPath: readback.path) else {
+        guard try digest(readback) == outputDigest else {
             throw ReplacementError.unverified(name)
         }
         return Self(originalName: originalName, importedName: name,
-                    originalID: original.localIdentifier, importedID: newID,
-                    originalVersion: original.modificationDate, importedVersion: copy.modificationDate)
+                    original: originalSnapshot,
+                    imported: Snapshot(metadata: PhotoLibraryMetadata(asset: copy, filename: name),
+                                       albums: Snapshot.albumIDs(copy), digest: outputDigest))
     }
 
     private static func fetch(_ id: String) -> PHAsset? {
@@ -401,19 +471,26 @@ struct VerifiedReplacement: Sendable {
     }
 
     static func deleteOriginals(_ pairs: [Self]) async throws {
-        let originals = Set(pairs.map(\.originalID))
-        let copies = Set(pairs.map(\.importedID))
+        let originals = Set(pairs.map(\.original.metadata.assetIdentifier))
+        let copies = Set(pairs.map(\.imported.metadata.assetIdentifier))
         guard !pairs.isEmpty, originals.count == pairs.count, copies.count == pairs.count,
-              originals.isDisjoint(with: copies) else { throw ReplacementError.changed }
-        let assets = try pairs.map { pair -> PHAsset in
-            guard let original = fetch(pair.originalID), let copy = fetch(pair.importedID),
-                  original.modificationDate == pair.originalVersion,
-                  copy.modificationDate == pair.importedVersion,
-                  original.canPerform(.delete), copy.mediaType == .video else {
-                throw ReplacementError.changed
-            }
-            return original
+              originals.isDisjoint(with: copies) else {
+            throw ReplacementError.stopped("Invalid or overlapping video pairs.")
         }
+        var checked: [(Snapshot, Bool, PHAsset)] = []
+        for pair in pairs {
+            checked.append((pair.original, true, try await pair.original.validate(original: true)))
+            checked.append((pair.imported, false, try await pair.imported.validate(original: false)))
+        }
+        // Downloads can take time. Recheck the whole batch before submitting any changes.
+        let assets = try checked.compactMap { snapshot, original, previous -> PHAsset? in
+            let (current, _) = try snapshot.inspect(original: original)
+            guard current.modificationDate == previous.modificationDate else {
+                throw ReplacementError.stopped("\(snapshot.metadata.filename) changed during verification.")
+            }
+            return original ? current : nil
+        }
+        try Task.checkCancellation()
         try await PHPhotoLibrary.shared().performChanges {
             PHAssetChangeRequest.deleteAssets(assets as NSArray)
         }
@@ -421,7 +498,8 @@ struct VerifiedReplacement: Sendable {
 }
 
 private enum ReplacementError: LocalizedError {
-    case ineligible, noSavings, invalidOutput, changed
+    case ineligible, noSavings, invalidOutput
+    case stopped(String)
     case unverified(String)
 
     var errorDescription: String? {
@@ -430,7 +508,7 @@ private enum ReplacementError: LocalizedError {
         case .noSavings: "The output did not save space. Kept the original."
         case .invalidOutput: "Playback, duration or audio checks failed. Kept the original."
         case .unverified(let name): "Could not verify \(name) after import. Check both versions in Photos."
-        case .changed: "A video changed or disappeared. Deletion stopped. Review both versions in Photos."
+        case .stopped(let reason): "Deletion stopped. \(reason) Review both versions in Photos."
         }
     }
 }
