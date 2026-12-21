@@ -76,7 +76,7 @@ struct CompressionReviewView: View {
 
     @State private var importIntoPhotos = false
     @State private var showDeletion = false
-    @State private var confirmedDeletion = false
+    @State private var confirmedDeletion: DeletionConsent?
     @State private var showFolderPicker = false
     @State private var progress: CompressionProgress?
     @State private var result: CompressionResult?
@@ -92,7 +92,7 @@ struct CompressionReviewView: View {
                 Spacer()
             } else if result != nil {
                 Spacer()
-                ProgressView(confirmedDeletion ? "Checking videos before deletion…" : "Checking copies…")
+                ProgressView(confirmedDeletion != nil ? "Checking videos before deletion…" : "Checking copies…")
                 Spacer()
             } else {
                 ScrollView {
@@ -134,7 +134,7 @@ struct CompressionReviewView: View {
         .sheet(isPresented: $showDeletion, onDismiss: resolveDeletion) {
             if let result {
                 DeletionWarning(pairs: result.verified) {
-                    confirmedDeletion = true
+                    confirmedDeletion = $0
                     showDeletion = false
                 }
             }
@@ -239,10 +239,10 @@ struct CompressionReviewView: View {
     private func resolveDeletion() {
         guard let result else { return }
         var summary = ExportSummary(result: result, selected: plan.videos.count)
-        guard confirmedDeletion else { return finish(summary) }
+        guard let confirmedDeletion else { return finish(summary) }
         Task {
             do {
-                try await VerifiedReplacement.deleteOriginals(result.verified)
+                try await VerifiedReplacement.deleteOriginals(result.verified, consent: confirmedDeletion)
             } catch {
                 summary.deletionError = error.localizedDescription
             }
@@ -265,9 +265,11 @@ private struct DestinationButtonStyle: ButtonStyle {
 
 private struct DeletionWarning: View {
     let pairs: [VerifiedReplacement]
-    let confirm: () -> Void
+    let confirm: (DeletionConsent) -> Void
     @Environment(\.dismiss) private var dismiss
-    @State private var checkedCloud = false
+    @State private var consent = DeletionConsent()
+
+    private var missingData: Bool { pairs.contains(where: \.missingDataTracks) }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
@@ -275,20 +277,34 @@ private struct DeletionWarning: View {
                 .font(.title.bold()).foregroundStyle(.red)
             Text("This removes \(pairs.count) originals from iCloud and all synced devices.").font(.headline)
             Text("We checked the copies on this Mac. Check each one on iCloud.com or another device before deleting. If you’re unsure, keep the originals.")
+            if missingData {
+                Label("Marked copies may lose GPS, motion or timecode data. The separate files lack timing and can’t fully restore it.", systemImage: "exclamationmark.triangle.fill")
+                    .foregroundStyle(.orange)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
             List(pairs, id: \.importedName) { pair in
                 VStack(alignment: .leading) {
-                    Text("Delete \(pair.originalName)").fontWeight(.medium)
+                    HStack {
+                        Text("Delete \(pair.originalName)").fontWeight(.medium)
+                        if pair.missingDataTracks {
+                            Text("Missing camera data").foregroundStyle(.orange)
+                        }
+                    }
                     Text("Keep \(pair.importedName)").foregroundStyle(.secondary)
                 }.textSelection(.enabled)
             }
             .frame(height: 130)
-            Toggle("I checked every copy in iCloud and understand the originals will be deleted.", isOn: $checkedCloud)
+            if missingData {
+                Toggle("I accept the loss of camera data for the marked videos.", isOn: $consent.acceptedDataLoss)
+                    .toggleStyle(.checkbox)
+            }
+            Toggle("I checked every copy in iCloud and understand the originals will be deleted.", isOn: $consent.checkedCloud)
                 .toggleStyle(.checkbox)
             HStack {
                 Button("Keep originals") { dismiss() }.keyboardShortcut(.cancelAction)
                 Spacer()
-                Button("Delete originals", role: .destructive, action: confirm)
-                    .disabled(!checkedCloud)
+                Button("Delete originals", role: .destructive) { confirm(consent) }
+                    .disabled(!consent.allowsDeletion(missingDataTracks: missingData))
             }
         }
         .padding(24)
@@ -330,9 +346,9 @@ struct SuccessView: View {
                 .font(.largeTitle.bold()).padding(.top, 8)
             Text("\(sizes.count) of \(summary.selected) saved to \(result.folder.lastPathComponent)")
                 .foregroundStyle(.secondary).padding(.top, 6).textSelection(.enabled)
-            if !summary.issues.isEmpty {
+            if !summary.issues.isEmpty || !result.warnings.isEmpty {
                 ScrollView {
-                    Text(summary.issues.joined(separator: "\n"))
+                    Text((summary.issues + result.warnings).joined(separator: "\n"))
                         .foregroundStyle(.secondary).textSelection(.enabled)
                         .frame(maxWidth: .infinity, alignment: .leading)
                 }

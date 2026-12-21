@@ -40,6 +40,8 @@ This supports nonfragmented movies with data tracks after the audio and video
 and up to 128 MiB of track payloads. The app checks each chunk against the
 source before allowing the usual Photos import and verification.
 
-If the layout cannot be verified, the app keeps the export local and saves
-raw data in separate `data-track-N.bin` files without timing. Keep the original.
-Earlier exports with separate files need a new export from the original.
+If the tracks cannot be restored, the app saves raw data locally in separate
+`data-track-N.bin` files without timing. The compressed video can still be
+imported and verified. Deletion requires acknowledging the missing data as
+well as checking iCloud sync. Keep the original if you need the full data.
+Earlier local-only exports need a new export from the original.

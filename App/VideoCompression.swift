@@ -112,6 +112,7 @@ struct CompressionPlan: Sendable {
         var assetsByID: [LibraryVideo.ID: PHAsset] = [:]
         assets.enumerateObjects { asset, _, _ in assetsByID[asset.localIdentifier] = asset }
         var failures: [String] = []
+        var warnings: [String] = []
         var saved = VideoSizes()
         var verified: [VerifiedReplacement] = []
 
@@ -166,14 +167,14 @@ struct CompressionPlan: Sendable {
                 saved.add(sizes)
                 if !sidecars.isEmpty {
                     let files = sidecars.joined(separator: ", ")
-                    failures.append("\(video.filename) saved locally. Unsupported data tracks were saved separately as \(files) without timing. Photos import and deletion skipped to protect the original.")
-                    continue
+                    warnings.append("\(video.filename) is missing camera data. Raw tracks were saved locally without timing in \(files).")
                 }
                 if importIntoPhotos {
                     await progress(.init(fileIndex: index, stage: .importing))
                     let name = "\(filename)-compressed-\(batch.prefix(8))-\(index + 1).\(output.pathExtension)"
                     let replacement = try await VerifiedReplacement.create(
-                        original: asset, originalName: video.filename, input: input, output: output, name: name
+                        original: asset, originalName: video.filename, input: input, output: output, name: name,
+                        missingDataTracks: !sidecars.isEmpty
                     ) {
                         await progress(.init(fileIndex: index, stage: .verifying))
                     }
@@ -186,7 +187,7 @@ struct CompressionPlan: Sendable {
         }
 
         return CompressionResult(folder: destination, exported: saved, failures: failures,
-                                 verified: verified)
+                                 verified: verified, warnings: warnings)
     }
 
     fileprivate static func download(
@@ -411,6 +412,7 @@ struct CompressionResult: Sendable {
     let exported: VideoSizes
     let failures: [String]
     let verified: [VerifiedReplacement]
+    let warnings: [String]
 }
 
 private enum CompressionFailure: LocalizedError {
@@ -431,9 +433,19 @@ private enum CompressionFailure: LocalizedError {
     }
 }
 
+struct DeletionConsent: Sendable {
+    var checkedCloud = false
+    var acceptedDataLoss = false
+
+    func allowsDeletion(missingDataTracks: Bool) -> Bool {
+        checkedCloud && (!missingDataTracks || acceptedDataLoss)
+    }
+}
+
 struct VerifiedReplacement: Sendable {
     let originalName: String
     let importedName: String
+    let missingDataTracks: Bool
     private struct Snapshot: Sendable {
         let metadata: PhotoLibraryMetadata
         let albums: Set<String>
@@ -528,7 +540,7 @@ struct VerifiedReplacement: Sendable {
 
     static func create(
         original: PHAsset, originalName: String, input: URL, output: URL, name: String,
-        verifying: () async -> Void
+        missingDataTracks: Bool, verifying: () async -> Void
     ) async throws -> Self {
         guard original.canPerform(.delete), original.mediaType == .video,
               !PHAssetResource.assetResources(for: original).contains(where: {
@@ -572,7 +584,7 @@ struct VerifiedReplacement: Sendable {
         guard try digest(readback) == outputDigest else {
             throw ReplacementError.unverified(name)
         }
-        return Self(originalName: originalName, importedName: name,
+        return Self(originalName: originalName, importedName: name, missingDataTracks: missingDataTracks,
                     original: originalSnapshot,
                     imported: Snapshot(metadata: PhotoLibraryMetadata(asset: copy, filename: name),
                                        albums: Snapshot.albumIDs(copy), digest: outputDigest))
@@ -607,7 +619,10 @@ struct VerifiedReplacement: Sendable {
         }
     }
 
-    static func deleteOriginals(_ pairs: [Self]) async throws {
+    static func deleteOriginals(_ pairs: [Self], consent: DeletionConsent) async throws {
+        guard consent.allowsDeletion(missingDataTracks: pairs.contains(where: \.missingDataTracks)) else {
+            throw ReplacementError.stopped("Confirm iCloud sync and any missing camera data before deleting.")
+        }
         try checkIDs(pairs)
         var checked: [(Snapshot, Bool, PHAsset)] = []
         for pair in pairs {
