@@ -1,1 +1,25 @@
 # icloud-compressor
+
+A macOS app for finding large videos in Apple Photos and compressing them
+with FFmpeg and HEVC. The default is 1080p at the original frame rate.
+
+## Build and run
+
+1. Use Xcode on macOS 14 or later. File sizes require macOS 27 and a matching SDK.
+2. Place a standalone FFmpeg executable with `libx265` at `build/tools/ffmpeg`.
+   Xcode bundles it during the build. The binary is excluded from Git.
+3. Open `icloud-compressor.xcodeproj`, run on **My Mac**, and allow Photos access.
+
+## Export
+
+Check videos, click **Continue**, choose resolution and frame rate, then
+click **Confirm** to review size estimates. **Export Compressed Copies** offers
+two options.
+
+- **Export to Folder Only** saves compressed videos and metadata locally.
+- **Export and Import into Photos** also imports eligible smaller copies.
+  The app verifies the local imports. Check each copy in iCloud before
+  confirming **Delete Originals**. Deletion syncs across devices.
+
+Keep a backup of the originals. Compression can reduce quality, and some
+metadata and album memberships may not transfer.
