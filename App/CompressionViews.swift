@@ -23,6 +23,8 @@ struct CompressionSettingsView: View {
                             Text("\(fps) fps").tag(Optional(fps))
                         }
                     }
+                    Toggle("Use hardware encoding", isOn: $settings.hardwareEncoding)
+                        .help("Prefer Apple VideoToolbox for HEVC. Retry with CPU encoding if unavailable.")
                 } header: {
                     Text("Compression settings")
                 } footer: {
@@ -65,7 +67,7 @@ struct CompressionReviewView: View {
                 Text("Review compression")
                     .font(.title2)
                     .fontWeight(.semibold)
-                Text(plan.settings.resolution.title + " · " + frameRateLabel)
+                Text(plan.settings.resolution.title + " · " + frameRateLabel + (plan.settings.hardwareEncoding ? " · Hardware preferred" : " · CPU"))
                     .foregroundStyle(.secondary)
             }
             .padding(16)
@@ -225,7 +227,8 @@ struct CompressionReviewView: View {
         let action: String = switch update.stage {
         case .preparing: "Preparing"
         case .downloading: "Reading from Photos"
-        case .encoding: "Compressing"
+        case .encoding: plan.settings.hardwareEncoding ? "Compressing with VideoToolbox" : "Compressing with CPU"
+        case .cpuRetry: "Retrying with CPU"
         case .saving: "Saving"
         case .importing: "Importing into Photos"
         case .verifying: "Verifying"

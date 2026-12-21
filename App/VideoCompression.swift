@@ -26,6 +26,7 @@ enum OutputResolution: Int, CaseIterable, Identifiable, Sendable {
 struct CompressionSettings: Sendable {
     var resolution: OutputResolution = .fullHD
     var frameRate: Int?
+    var hardwareEncoding = true
 
     private let estimatedAudioBitsPerSecond = 256_000
 
@@ -60,13 +61,17 @@ struct CompressionSettings: Sendable {
             + "force_original_aspect_ratio=decrease:force_divisible_by=2"
         let filter = frameRate.map { "\(scale),fps=\($0)" } ?? scale
         let threadCount = String(threads)
+        let encoder = hardwareEncoding
+            ? ["-c:V:0", "hevc_videotoolbox", "-allow_sw:V:0", "0"]
+            : ["-c:V:0", "libx265", "-threads:V:0", threadCount,
+               "-x265-params", "pools=\(threads):log-level=error", "-preset", "medium"]
         return [
             "-nostdin", "-hide_banner", "-loglevel", "level+info", "-n",
             "-threads", threadCount, "-filter_threads", threadCount, "-i", input.path,
             "-map", "0", "-map_metadata", "0", "-map_chapters", "0", "-c", "copy",
             "-filter:V:0", filter, "-fps_mode:V:0", "passthrough",
-            "-c:V:0", "libx265", "-threads:V:0", threadCount, "-x265-params", "pools=\(threads):log-level=error",
-            "-preset", "medium", "-b:V:0", String(videoBitRate(for: video)),
+        ] + encoder + [
+            "-b:V:0", String(videoBitRate(for: video)),
             "-tag:V:0", "hvc1", "-movflags", "+use_metadata_tags", "-f", container, output.path,
         ]
     }
@@ -133,7 +138,6 @@ struct CompressionPlan: Sendable {
             }
 
             do {
-                var arguments = try settings.ffmpegArguments(for: video, input: input, output: output, threads: threads)
                 guard let asset = assetsByID[video.id],
                       let original = PHAssetResource.assetResources(for: asset).first(where: { $0.type == .video })
                 else { throw CompressionFailure.sourceMissing }
@@ -146,14 +150,14 @@ struct CompressionPlan: Sendable {
 
                 await progress(.init(fileIndex: index, stage: .encoding))
                 let camera = try await CameraMetadata.read(from: input)
-                arguments.insert(contentsOf: camera.ffmpegArguments, at: arguments.count - 1)
                 let sourceDuration = try? await AVURLAsset(url: input).load(.duration).seconds
                 let duration = sourceDuration.flatMap { $0.isFinite && $0 > 0 ? $0 : nil } ?? video.duration
-                let sidecars = try await Self.encode(
-                    ffmpeg, arguments: arguments, output: output, duration: duration,
+                let sidecars = try await encodeVideo(
+                    ffmpeg, video: video, input: input, output: output, threads: threads,
+                    metadata: camera.ffmpegArguments, duration: duration,
                     errorLog: scratch.appendingPathComponent("ffmpeg-errors.log")
-                ) { fraction in
-                    await progress(.init(fileIndex: index, stage: .encoding, fraction: fraction))
+                ) { stage, fraction in
+                    await progress(.init(fileIndex: index, stage: stage, fraction: fraction))
                 }
 
                 await progress(.init(fileIndex: index, stage: .saving))
@@ -208,6 +212,34 @@ struct CompressionPlan: Sendable {
         }
     }
 
+    func encodeVideo(
+        _ ffmpeg: URL, video: LibraryVideo, input: URL, output: URL, threads: Int,
+        metadata: [String], duration: Double, errorLog: URL,
+        progress: (CompressionProgress.Stage, Double) async -> Void
+    ) async throws -> [String] {
+        func attempt(_ options: CompressionSettings, stage: CompressionProgress.Stage) async throws -> [String] {
+            var args = try options.ffmpegArguments(for: video, input: input, output: output, threads: threads)
+            args.insert(contentsOf: metadata, at: args.count - 1)
+            if stage == .cpuRetry, let flag = args.firstIndex(of: "-n") {
+                // The hardware attempt may have left a partial file in private staging.
+                args[flag] = "-y"
+            }
+            return try await Self.encode(ffmpeg, arguments: args, output: output, duration: duration,
+                                         errorLog: errorLog) { await progress(stage, $0) }
+        }
+
+        do {
+            return try await attempt(settings, stage: .encoding)
+        } catch CompressionFailure.ffmpegFailed(let message) where settings.hardwareEncoding &&
+            message.contains("hevc_videotoolbox") {
+            try Task.checkCancellation()
+            var software = settings
+            software.hardwareEncoding = false
+            await progress(.cpuRetry, 0)
+            return try await attempt(software, stage: .cpuRetry)
+        }
+    }
+
     // Keep the all-stream export whenever possible. On an MP4 header failure,
     // the initial 1:1 mapping lets us check the rejected index against the input.
     static func encode(
@@ -222,7 +254,7 @@ struct CompressionPlan: Sendable {
             guard ["mp4", "m4v"].contains(output.pathExtension.lowercased()),
                   let rejected = message.firstMatch(of: #/Could not find tag for codec none in stream #([0-9]+),/#),
                   let map = arguments.firstIndex(of: "-map"), arguments[map + 1] == "0",
-                  let noOverwrite = arguments.firstIndex(of: "-n") else { throw failure }
+                  let noOverwrite = arguments.firstIndex(where: { $0 == "-n" || $0 == "-y" }) else { throw failure }
 
             let log = try FileHandle(forReadingFrom: errorLog)
             defer { try? log.close() }
@@ -320,7 +352,7 @@ struct CompressionPlan: Sendable {
 
 struct CompressionProgress: Sendable {
     enum Stage: Int, Sendable {
-        case preparing, downloading, encoding, saving, importing, verifying, finished
+        case preparing, downloading, encoding, cpuRetry, saving, importing, verifying, finished
     }
 
     let fileIndex: Int

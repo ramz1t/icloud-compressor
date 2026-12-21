@@ -10,6 +10,13 @@ with FFmpeg and HEVC. The default is 1080p at the original frame rate.
    Xcode bundles it during the build. The binary is excluded from Git.
 3. Open `icloud-compressor.xcodeproj`, run on **My Mac**, and allow Photos access.
 
+## Encoding
+
+**Use hardware encoding** is on by default. FFmpeg uses Apple's VideoToolbox
+HEVC encoder and retries with CPU encoding (libx265) if the encoder is
+unavailable. Turn it off in compression settings to use libx265 directly.
+Scaling and frame rate conversion still run on the CPU.
+
 ## Export
 
 Check videos, click **Continue**, choose resolution and frame rate, then
