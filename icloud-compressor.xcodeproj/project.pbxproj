@@ -1,0 +1,194 @@
+// !$*UTF8*$!
+{
+	archiveVersion = 1;
+	classes = {};
+	objectVersion = 56;
+	objects = {
+		A10000000000000000000019 /* CameraMetadata.swift in Sources */ = {
+			isa = PBXBuildFile;
+			fileRef = A1000000000000000000001A /* CameraMetadata.swift */;
+		};
+		A1000000000000000000001A /* CameraMetadata.swift */ = {
+			isa = PBXFileReference;
+			lastKnownFileType = sourcecode.swift;
+			path = CameraMetadata.swift;
+			sourceTree = "<group>";
+		};
+		A10000000000000000000018 /* Embed FFmpeg */ = {
+			isa = PBXShellScriptBuildPhase;
+			alwaysOutOfDate = 1;
+			buildActionMask = 2147483647;
+			files = ();
+			name = "Embed FFmpeg";
+			runOnlyForDeploymentPostprocessing = 0;
+			shellPath = /bin/sh;
+			shellScript = "/bin/sh \"$SRCROOT/App/EmbedFFmpeg.sh\"";
+		};
+		A10000000000000000000014 /* VideoCompression.swift in Sources */ = {
+			isa = PBXBuildFile;
+			fileRef = A10000000000000000000016 /* VideoCompression.swift */;
+		};
+		A10000000000000000000015 /* CompressionViews.swift in Sources */ = {
+			isa = PBXBuildFile;
+			fileRef = A10000000000000000000017 /* CompressionViews.swift */;
+		};
+		A10000000000000000000016 /* VideoCompression.swift */ = {
+			isa = PBXFileReference;
+			lastKnownFileType = sourcecode.swift;
+			path = VideoCompression.swift;
+			sourceTree = "<group>";
+		};
+		A10000000000000000000017 /* CompressionViews.swift */ = {
+			isa = PBXFileReference;
+			lastKnownFileType = sourcecode.swift;
+			path = CompressionViews.swift;
+			sourceTree = "<group>";
+		};
+		A10000000000000000000001 /* ICloudCompressorApp.swift in Sources */ = {
+			isa = PBXBuildFile;
+			fileRef = A10000000000000000000003 /* ICloudCompressorApp.swift */;
+		};
+		A10000000000000000000002 /* VideoLibrary.swift in Sources */ = {
+			isa = PBXBuildFile;
+			fileRef = A10000000000000000000004 /* VideoLibrary.swift */;
+		};
+		A10000000000000000000003 /* ICloudCompressorApp.swift */ = {
+			isa = PBXFileReference;
+			lastKnownFileType = sourcecode.swift;
+			path = ICloudCompressorApp.swift;
+			sourceTree = "<group>";
+		};
+		A10000000000000000000004 /* VideoLibrary.swift */ = {
+			isa = PBXFileReference;
+			lastKnownFileType = sourcecode.swift;
+			path = VideoLibrary.swift;
+			sourceTree = "<group>";
+		};
+		A10000000000000000000005 /* ICloudCompressor.entitlements */ = {
+			isa = PBXFileReference;
+			lastKnownFileType = text.plist.entitlements;
+			path = ICloudCompressor.entitlements;
+			sourceTree = "<group>";
+		};
+		A10000000000000000000006 /* icloud-compressor.app */ = {
+			isa = PBXFileReference;
+			explicitFileType = wrapper.application;
+			path = "icloud-compressor.app";
+			sourceTree = BUILT_PRODUCTS_DIR;
+		};
+		A10000000000000000000007 /* App */ = {
+			isa = PBXGroup;
+			children = (
+				A10000000000000000000013 /* App.xcconfig */,
+				A10000000000000000000003 /* ICloudCompressorApp.swift */,
+				A10000000000000000000016 /* VideoCompression.swift */,
+				A1000000000000000000001A /* CameraMetadata.swift */,
+				A10000000000000000000017 /* CompressionViews.swift */,
+				A10000000000000000000005 /* ICloudCompressor.entitlements */,
+			);
+			path = App;
+			sourceTree = "<group>";
+		};
+		A10000000000000000000008 /* Products */ = {
+			isa = PBXGroup;
+			children = (A10000000000000000000006 /* icloud-compressor.app */);
+			name = Products;
+			sourceTree = "<group>";
+		};
+		A10000000000000000000009 = {
+			isa = PBXGroup;
+			children = (
+				A10000000000000000000007 /* App */,
+				A10000000000000000000004 /* VideoLibrary.swift */,
+				A10000000000000000000008 /* Products */,
+			);
+			sourceTree = "<group>";
+		};
+		A1000000000000000000000A /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				A10000000000000000000001 /* ICloudCompressorApp.swift in Sources */,
+				A10000000000000000000002 /* VideoLibrary.swift in Sources */,
+				A10000000000000000000014 /* VideoCompression.swift in Sources */,
+				A10000000000000000000019 /* CameraMetadata.swift in Sources */,
+				A10000000000000000000015 /* CompressionViews.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		A1000000000000000000000B /* icloud-compressor */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = A1000000000000000000000E;
+			buildPhases = (
+				A1000000000000000000000A /* Sources */,
+				A10000000000000000000018 /* Embed FFmpeg */,
+			);
+			buildRules = ();
+			dependencies = ();
+			name = "icloud-compressor";
+			productName = "icloud-compressor";
+			productReference = A10000000000000000000006 /* icloud-compressor.app */;
+			productType = "com.apple.product-type.application";
+		};
+		A1000000000000000000000C /* Project object */ = {
+			isa = PBXProject;
+			buildConfigurationList = A1000000000000000000000D;
+			compatibilityVersion = "Xcode 14.0";
+			developmentRegion = en;
+			knownRegions = (en, Base);
+			mainGroup = A10000000000000000000009;
+			productRefGroup = A10000000000000000000008 /* Products */;
+			projectDirPath = "";
+			projectRoot = "";
+			targets = (A1000000000000000000000B /* icloud-compressor */);
+		};
+		A1000000000000000000000D = {
+			isa = XCConfigurationList;
+			buildConfigurations = (A1000000000000000000000F, A10000000000000000000010);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		A1000000000000000000000E = {
+			isa = XCConfigurationList;
+			buildConfigurations = (A10000000000000000000011, A10000000000000000000012);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		A1000000000000000000000F /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				DEBUG_INFORMATION_FORMAT = dwarf;
+				ONLY_ACTIVE_ARCH = YES;
+				SWIFT_OPTIMIZATION_LEVEL = "-Onone";
+			};
+			name = Debug;
+		};
+		A10000000000000000000010 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
+				SWIFT_COMPILATION_MODE = wholemodule;
+			};
+			name = Release;
+		};
+		A10000000000000000000011 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			baseConfigurationReference = A10000000000000000000013 /* App.xcconfig */;
+			buildSettings = {};
+			name = Debug;
+		};
+		A10000000000000000000012 /* Release */ = {
+			isa = XCBuildConfiguration;
+			baseConfigurationReference = A10000000000000000000013 /* App.xcconfig */;
+			buildSettings = {};
+			name = Release;
+		};
+		A10000000000000000000013 /* App.xcconfig */ = {
+			isa = PBXFileReference;
+			lastKnownFileType = text.xcconfig;
+			path = App/App.xcconfig;
+			sourceTree = SOURCE_ROOT;
+		};
+	};
+	rootObject = A1000000000000000000000C /* Project object */;
+}
