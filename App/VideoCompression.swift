@@ -1,0 +1,436 @@
+import AVFoundation
+import Foundation
+import Photos
+
+enum OutputResolution: Int, CaseIterable, Identifiable, Sendable {
+    case hd = 720
+    case fullHD = 1080
+    case qhd = 1440
+    case uhd = 2160
+
+    var id: Int { rawValue }
+    var longEdge: Int { rawValue * 16 / 9 }
+    var title: String { self == .uhd ? "4K (2160p)" : "\(rawValue)p" }
+
+    var videoBitsPerSecond: Int {
+        switch self {
+        case .hd: 2_500_000
+        case .fullHD: 5_000_000
+        case .qhd: 9_000_000
+        case .uhd: 18_000_000
+        }
+    }
+}
+
+struct CompressionSettings: Sendable {
+    var resolution: OutputResolution = .fullHD
+    var frameRate: Int?
+
+    private let estimatedAudioBitsPerSecond = 256_000
+
+    func videoBitRate(for video: LibraryVideo) -> Int {
+        let frameRateFactor = max(1, Double(frameRate ?? 30) / 30)
+        let target = Double(resolution.videoBitsPerSecond) * frameRateFactor
+        guard let bytes = video.fileSizeBytes, video.duration > 0 else { return Int(target) }
+
+        let sourceRate = Double(bytes) * 8 / video.duration
+        let reducedRate = sourceRate * 0.75 - Double(estimatedAudioBitsPerSecond)
+        return Int(min(target, max(200_000, reducedRate)))
+    }
+
+    func estimatedByteCount(for video: LibraryVideo) -> Int64? {
+        let bytes = video.duration * Double(videoBitRate(for: video) + estimatedAudioBitsPerSecond) / 8
+        guard bytes.isFinite, bytes > 0, bytes < Double(Int64.max) else { return nil }
+        return Int64(bytes.rounded())
+    }
+
+    func ffmpegArguments(for video: LibraryVideo, input: URL, output: URL, threads: Int) throws -> [String] {
+        let container: String
+        switch output.pathExtension.lowercased() {
+        case "mov": container = "mov"
+        case "mp4", "m4v": container = "mp4"
+        default: throw CompressionFailure.unsupportedExtension(output.pathExtension)
+        }
+
+        let short = resolution.rawValue
+        let long = resolution.longEdge
+        let scale = "scale=w='min(iw,if(gte(iw,ih),\(long),\(short)))':"
+            + "h='min(ih,if(gte(iw,ih),\(short),\(long)))':"
+            + "force_original_aspect_ratio=decrease:force_divisible_by=2"
+        let filter = frameRate.map { "\(scale),fps=\($0)" } ?? scale
+        let threadCount = String(threads)
+        return [
+            "-nostdin", "-hide_banner", "-loglevel", "error", "-n",
+            "-threads", threadCount, "-filter_threads", threadCount, "-i", input.path,
+            "-map", "0", "-map_metadata", "0", "-map_chapters", "0", "-c", "copy",
+            "-filter:V:0", filter, "-fps_mode:V:0", "passthrough",
+            "-c:V:0", "libx265", "-threads:V:0", threadCount, "-x265-params", "pools=\(threads):log-level=error",
+            "-preset", "medium", "-b:V:0", String(videoBitRate(for: video)),
+            "-tag:V:0", "hvc1", "-movflags", "+use_metadata_tags", "-f", container, output.path,
+        ]
+    }
+}
+
+struct CompressionPlan: Sendable {
+    let videos: [LibraryVideo]
+    let settings: CompressionSettings
+
+    static var ffmpegExecutable: URL? {
+        guard let executable = Bundle.main.url(forAuxiliaryExecutable: "ffmpeg"),
+              FileManager.default.isExecutableFile(atPath: executable.path) else { return nil }
+        return executable
+    }
+
+    static var ffmpegMissingMessage: String {
+        "This app build has no bundled FFmpeg. Use a packaged build or rebuild with a standalone FFmpeg executable in build/tools/ffmpeg."
+    }
+
+    func exportCopies(
+        to folder: URL,
+        importIntoPhotos: Bool,
+        progress: @escaping @Sendable (CompressionProgress) async -> Void
+    ) async throws -> CompressionResult {
+        let fm = FileManager.default
+        guard let ffmpeg = Self.ffmpegExecutable else {
+            throw CompressionFailure.ffmpegMissing
+        }
+
+        let hasAccess = folder.startAccessingSecurityScopedResource()
+        defer { if hasAccess { folder.stopAccessingSecurityScopedResource() } }
+
+        let batch = UUID().uuidString
+        let scratch = fm.temporaryDirectory.appendingPathComponent("icloud-compressor-\(batch)", isDirectory: true)
+        try fm.createDirectory(at: scratch, withIntermediateDirectories: false)
+        defer { try? fm.removeItem(at: scratch) }
+
+        let destination = folder.appendingPathComponent("Compressed Videos \(batch.prefix(8))", isDirectory: true)
+        try fm.createDirectory(at: destination, withIntermediateDirectories: false)
+        let threads = max(1, ProcessInfo.processInfo.activeProcessorCount)
+        let fetchOptions = PHFetchOptions()
+        fetchOptions.includeHiddenAssets = true
+        let assets = PHAsset.fetchAssets(withLocalIdentifiers: videos.map(\.id), options: fetchOptions)
+        var assetsByID: [LibraryVideo.ID: PHAsset] = [:]
+        assets.enumerateObjects { asset, _, _ in assetsByID[asset.localIdentifier] = asset }
+        var failures: [String] = []
+        var saved = 0
+        var verified: [VerifiedReplacement] = []
+
+        for (index, video) in videos.enumerated() {
+            await progress(.init(fileIndex: index, stage: .preparing))
+            let originalURL = URL(fileURLWithPath: video.filename)
+            let originalExtension = originalURL.pathExtension
+            let source = scratch.appendingPathComponent("source-\(index)")
+            let input = originalExtension.isEmpty ? source : source.appendingPathExtension(originalExtension)
+            let filename = originalURL.deletingPathExtension().lastPathComponent
+            let folderName = "\(index + 1)-\(filename)"
+            let staged = scratch.appendingPathComponent(folderName, isDirectory: true)
+            let output = staged.appendingPathComponent(filename)
+                .appendingPathExtension(originalExtension.isEmpty ? "mov" : originalExtension)
+            defer {
+                try? fm.removeItem(at: input)
+                try? fm.removeItem(at: staged)
+            }
+
+            do {
+                var arguments = try settings.ffmpegArguments(for: video, input: input, output: output, threads: threads)
+                guard let asset = assetsByID[video.id],
+                      let original = PHAssetResource.assetResources(for: asset).first(where: { $0.type == .video })
+                else { throw CompressionFailure.sourceMissing }
+
+                try fm.createDirectory(at: staged, withIntermediateDirectories: false)
+                await progress(.init(fileIndex: index, stage: .downloading))
+                try await Self.download(original, to: input) { fraction in
+                    Task { await progress(.init(fileIndex: index, stage: .downloading, fraction: fraction)) }
+                }
+
+                await progress(.init(fileIndex: index, stage: .encoding))
+                let camera = try await CameraMetadata.read(from: input)
+                arguments.insert(contentsOf: camera.ffmpegArguments, at: arguments.count - 1)
+                let sourceDuration = try? await AVURLAsset(url: input).load(.duration).seconds
+                let duration = sourceDuration.flatMap { $0.isFinite && $0 > 0 ? $0 : nil } ?? video.duration
+                try await Self.run(
+                    ffmpeg, arguments: arguments, duration: duration,
+                    errorLog: scratch.appendingPathComponent("ffmpeg-errors.log")
+                ) { fraction in
+                    await progress(.init(fileIndex: index, stage: .encoding, fraction: fraction))
+                }
+
+                await progress(.init(fileIndex: index, stage: .saving))
+                try await camera.finishExport(at: output)
+                let metadata = PhotoLibraryMetadata(asset: asset, filename: video.filename)
+                let encoder = JSONEncoder()
+                encoder.dateEncodingStrategy = .iso8601
+                encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+                try encoder.encode(metadata).write(to: staged.appendingPathComponent("photos-metadata.json"))
+                try fm.copyItem(at: staged, to: destination.appendingPathComponent(folderName, isDirectory: true))
+                saved += 1
+                if importIntoPhotos {
+                    await progress(.init(fileIndex: index, stage: .importing))
+                    let name = "\(filename)-compressed-\(batch.prefix(8))-\(index + 1).\(output.pathExtension)"
+                    let replacement = try await VerifiedReplacement.create(
+                        original: asset, originalName: video.filename, input: input, output: output, name: name
+                    ) {
+                        await progress(.init(fileIndex: index, stage: .verifying))
+                    }
+                    verified.append(replacement)
+                }
+            } catch {
+                failures.append("\(video.filename): \(error.localizedDescription)")
+            }
+            await progress(.init(fileIndex: index, stage: .finished))
+        }
+
+        return CompressionResult(folder: destination, count: saved, failures: failures, verified: verified)
+    }
+
+    private static func download(
+        _ resource: PHAssetResource,
+        to url: URL,
+        progress: @escaping @Sendable (Double) -> Void
+    ) async throws {
+        let options = PHAssetResourceRequestOptions()
+        options.isNetworkAccessAllowed = true
+        options.progressHandler = progress
+        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+            PHAssetResourceManager.default().writeData(for: resource, toFile: url, options: options) { error in
+                if let error {
+                    continuation.resume(throwing: error)
+                } else {
+                    continuation.resume(returning: ())
+                }
+            }
+        }
+    }
+
+    private static func run(
+        _ ffmpeg: URL,
+        arguments: [String],
+        duration: Double,
+        errorLog: URL,
+        progress: (Double) async -> Void
+    ) async throws {
+        try Data().write(to: errorLog)
+        let errors = try FileHandle(forUpdating: errorLog)
+        defer { try? errors.close() }
+
+        let process = Process()
+        let reports = Pipe()
+        process.executableURL = ffmpeg
+        process.arguments = ["-nostats", "-stats_period", "0.25", "-progress", "pipe:1"] + arguments
+        process.standardError = errors
+        process.standardOutput = reports
+        do {
+            try process.run()
+        } catch {
+            throw CompressionFailure.ffmpegLaunch(error.localizedDescription)
+        }
+
+        defer {
+            if process.isRunning {
+                process.terminate()
+                process.waitUntilExit()
+            }
+        }
+        for try await line in reports.fileHandleForReading.bytes.lines {
+            let prefix = "out_time_us="
+            guard duration.isFinite, duration > 0, line.hasPrefix(prefix),
+                  let microseconds = Int64(line.dropFirst(prefix.count)) else { continue }
+            let fraction = Double(microseconds) / 1_000_000 / duration
+            await progress(min(0.99, max(0, fraction)))
+        }
+        process.waitUntilExit()
+        guard process.terminationStatus == 0 else {
+            let end = try errors.seekToEnd()
+            try errors.seek(toOffset: end > 3000 ? end - 3000 : 0)
+            let messages = try errors.read(upToCount: 3000) ?? Data()
+            throw CompressionFailure.ffmpegFailed(String(decoding: messages, as: UTF8.self))
+        }
+    }
+}
+
+struct CompressionProgress: Sendable {
+    enum Stage: Int, Sendable {
+        case preparing, downloading, encoding, saving, importing, verifying, finished
+    }
+
+    let fileIndex: Int
+    let stage: Stage
+    var fraction: Double? = nil
+
+    func follows(_ previous: Self) -> Bool {
+        if fileIndex != previous.fileIndex { return fileIndex > previous.fileIndex }
+        if stage != previous.stage { return stage.rawValue > previous.stage.rawValue }
+        return (fraction ?? 0) >= (previous.fraction ?? 0)
+    }
+}
+
+private struct PhotoLibraryMetadata: Encodable {
+    let filename: String
+    let assetIdentifier: String
+    let creationDate: Date?
+    let modificationDate: Date?
+    let latitude: Double?
+    let longitude: Double?
+    let altitude: Double?
+    let isFavorite: Bool
+    let isHidden: Bool
+
+    init(asset: PHAsset, filename: String) {
+        self.filename = filename
+        assetIdentifier = asset.localIdentifier
+        creationDate = asset.creationDate
+        modificationDate = asset.modificationDate
+        latitude = asset.location?.coordinate.latitude
+        longitude = asset.location?.coordinate.longitude
+        altitude = asset.location?.altitude
+        isFavorite = asset.isFavorite
+        isHidden = asset.isHidden
+    }
+}
+
+struct CompressionResult: Sendable {
+    let folder: URL
+    let count: Int
+    let failures: [String]
+    let verified: [VerifiedReplacement]
+}
+
+private enum CompressionFailure: LocalizedError {
+    case ffmpegMissing
+    case ffmpegLaunch(String)
+    case ffmpegFailed(String)
+    case sourceMissing
+    case unsupportedExtension(String)
+
+    var errorDescription: String? {
+        switch self {
+        case .ffmpegMissing: CompressionPlan.ffmpegMissingMessage
+        case .ffmpegLaunch(let message): "FFmpeg could not start. Check that it is built for this Mac. \(message)"
+        case .ffmpegFailed(let message): "FFmpeg could not preserve the streams or encode the video. \(message)"
+        case .sourceMissing: "The original video is no longer available in Photos."
+        case .unsupportedExtension(let ext): "Export does not support .\(ext). Supported extensions are .mov, .mp4, and .m4v."
+        }
+    }
+}
+
+struct VerifiedReplacement: Sendable {
+    let originalName: String
+    let importedName: String
+    private let originalID: String
+    private let importedID: String
+    private let originalVersion: Date?
+    private let importedVersion: Date?
+
+    static func create(
+        original: PHAsset, originalName: String, input: URL, output: URL, name: String,
+        verifying: () async -> Void
+    ) async throws -> Self {
+        guard original.canPerform(.delete), original.mediaType == .video,
+              !PHAssetResource.assetResources(for: original).contains(where: {
+                  $0.type == .adjustmentData || $0.type == .fullSizeVideo
+              }) else { throw ReplacementError.ineligible }
+
+        let source = AVURLAsset(url: input)
+        let encoded = AVURLAsset(url: output)
+        let duration = try await source.load(.duration).seconds
+        let newDuration = try await encoded.load(.duration).seconds
+        let sourceAudio = try await source.loadTracks(withMediaType: .audio)
+        let outputAudio = try await encoded.loadTracks(withMediaType: .audio)
+        let inputBytes = try input.resourceValues(forKeys: [.fileSizeKey]).fileSize
+        let outputBytes = try output.resourceValues(forKeys: [.fileSizeKey]).fileSize
+        guard let inputBytes, let outputBytes, outputBytes > 0, outputBytes < inputBytes else {
+            throw ReplacementError.noSavings
+        }
+        guard duration > 0, newDuration > 0, abs(duration - newDuration) <= 0.1,
+              sourceAudio.count == outputAudio.count,
+              try await encoded.load(.isPlayable),
+              try await !encoded.loadTracks(withMediaType: .video).isEmpty else {
+            throw ReplacementError.invalidOutput
+        }
+
+        let albums = PHAssetCollection.fetchAssetCollectionsContaining(original, with: .album, options: nil)
+        var newID: String?
+        try await PHPhotoLibrary.shared().performChanges {
+            let request = PHAssetCreationRequest.forAsset()
+            let options = PHAssetResourceCreationOptions()
+            options.originalFilename = name
+            request.addResource(with: .video, fileURL: output, options: options)
+            request.creationDate = original.creationDate
+            request.location = original.location
+            request.isFavorite = original.isFavorite
+            request.isHidden = original.isHidden
+            guard let placeholder = request.placeholderForCreatedAsset else { return }
+            newID = placeholder.localIdentifier
+            albums.enumerateObjects { album, _, _ in
+                if album.assetCollectionSubtype == .albumRegular && album.canPerform(.addContent) {
+                    PHAssetCollectionChangeRequest(for: album)?.addAssets([placeholder] as NSArray)
+                }
+            }
+        }
+
+        await verifying()
+        guard let newID, newID != original.localIdentifier,
+              let copy = fetch(newID), copy.mediaType == .video,
+              abs(copy.duration - newDuration) <= 0.1,
+              copy.creationDate == original.creationDate,
+              copy.location?.coordinate.latitude == original.location?.coordinate.latitude,
+              copy.location?.coordinate.longitude == original.location?.coordinate.longitude,
+              copy.isHidden == original.isHidden, copy.isFavorite == original.isFavorite,
+              let resource = PHAssetResource.assetResources(for: copy).first(where: { $0.type == .video })
+        else { throw ReplacementError.unverified(name) }
+
+        let readback = input.deletingLastPathComponent().appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: readback) }
+        do {
+            try await PHAssetResourceManager.default().writeData(for: resource, toFile: readback, options: nil)
+        } catch {
+            throw ReplacementError.unverified(name)
+        }
+        guard FileManager.default.contentsEqual(atPath: output.path, andPath: readback.path) else {
+            throw ReplacementError.unverified(name)
+        }
+        return Self(originalName: originalName, importedName: name,
+                    originalID: original.localIdentifier, importedID: newID,
+                    originalVersion: original.modificationDate, importedVersion: copy.modificationDate)
+    }
+
+    private static func fetch(_ id: String) -> PHAsset? {
+        let options = PHFetchOptions()
+        options.includeHiddenAssets = true
+        return PHAsset.fetchAssets(withLocalIdentifiers: [id], options: options).firstObject
+    }
+
+    static func deleteOriginals(_ pairs: [Self]) async throws {
+        let originals = Set(pairs.map(\.originalID))
+        let copies = Set(pairs.map(\.importedID))
+        guard !pairs.isEmpty, originals.count == pairs.count, copies.count == pairs.count,
+              originals.isDisjoint(with: copies) else { throw ReplacementError.changed }
+        let assets = try pairs.map { pair -> PHAsset in
+            guard let original = fetch(pair.originalID), let copy = fetch(pair.importedID),
+                  original.modificationDate == pair.originalVersion,
+                  copy.modificationDate == pair.importedVersion,
+                  original.canPerform(.delete), copy.mediaType == .video else {
+                throw ReplacementError.changed
+            }
+            return original
+        }
+        try await PHPhotoLibrary.shared().performChanges {
+            PHAssetChangeRequest.deleteAssets(assets as NSArray)
+        }
+    }
+}
+
+private enum ReplacementError: LocalizedError {
+    case ineligible, noSavings, invalidOutput, changed
+    case unverified(String)
+
+    var errorDescription: String? {
+        switch self {
+        case .ineligible: "Edited or protected video. Kept the original."
+        case .noSavings: "The output did not save space. Kept the original."
+        case .invalidOutput: "Playback, duration or audio checks failed. Kept the original."
+        case .unverified(let name): "Could not verify \(name) after import. Check both versions in Photos."
+        case .changed: "A video changed or disappeared. Deletion stopped. Review both versions in Photos."
+        }
+    }
+}
