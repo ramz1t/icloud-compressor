@@ -17,6 +17,7 @@ struct ICloudCompressorApp: App {
 private struct LibraryView: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var movingBack = false
+    @State private var showAbout = false
     @State private var summary: ExportSummary?
     @State private var access: PHAuthorizationStatus = .notDetermined
     @State private var videos: [LibraryVideo] = []
@@ -81,6 +82,21 @@ private struct LibraryView: View {
                     Label("Refresh", systemImage: "arrow.clockwise")
                 }
                 .disabled(isLoading)
+            }
+
+            Button {
+                showAbout.toggle()
+            } label: {
+                Label("About icloud-compressor", systemImage: "info.circle")
+            }
+            .labelStyle(.iconOnly)
+            .help("About icloud-compressor")
+            .popover(isPresented: $showAbout, arrowEdge: .top) {
+                VStack(spacing: 8) {
+                    Text("Made by Ramz1").font(.headline)
+                    Link("GitHub", destination: URL(string: "https://github.com/ramz1t/icloud-compressor")!)
+                }
+                .padding(20)
             }
         }
         .sheet(item: $previewVideo) { video in
