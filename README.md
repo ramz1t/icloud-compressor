@@ -3,6 +3,14 @@
 A macOS app for finding large videos in Apple Photos and compressing them
 with FFmpeg and HEVC. The default is 1080p at the original frame rate.
 
+## Quick start
+
+1. [Build and run the app](#build-and-run), then grant full Photos access.
+2. Check one video in the app and click **Continue**. Keep the default
+   settings and click **Continue** again.
+3. Choose **Save to folder only** and pick a folder. Open the compressed
+   copy to check the quality. Your Photos library stays unchanged.
+
 ## Build and run
 
 1. Use Xcode on macOS 14 or later. File sizes require macOS 27 and a matching SDK.
