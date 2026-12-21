@@ -66,7 +66,7 @@ enum VideoLibrary {
         return videos
     }
 
-    private static func videoFilename(_ resource: PHAssetResource) -> String? {
+    static func videoFilename(_ resource: PHAssetResource) -> String? {
         #if compiler(>=6.4)
         if #available(macOS 27, *) {
             return resource.filename

@@ -15,6 +15,7 @@ struct ICloudCompressorApp: App {
 }
 
 private struct LibraryView: View {
+    @State private var retryDeletion = false
     @State private var access: PHAuthorizationStatus = .notDetermined
     @State private var videos: [LibraryVideo] = []
     @State private var sortOrder = [KeyPathComparator(\LibraryVideo.creationDate, order: .reverse)]
@@ -98,6 +99,12 @@ private struct LibraryView: View {
                 .disabled(isLoading)
             }
         }
+        .sheet(isPresented: $retryDeletion) {
+            RetryDeletionView {
+                selectedVideoIDs.removeAll()
+                Task { await loadVideos() }
+            }
+        }
         .sheet(item: $previewVideo) { video in
             VideoPreview(video: video)
         }
@@ -176,6 +183,8 @@ private struct LibraryView: View {
 
                 Spacer()
 
+                Button("Retry Deletion…") { retryDeletion = true }
+                    .help("Review originals from a previous export folder")
                 Button("Continue") {
                     compressionSelection = videos.filter { selectedVideoIDs.contains($0.id) }
                 }

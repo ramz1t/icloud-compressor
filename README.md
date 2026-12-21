@@ -23,3 +23,12 @@ two options.
 
 Keep a backup of the originals. Compression can reduce quality, and some
 metadata and album memberships may not transfer.
+
+## Retry deletion after an import
+
+From the library, click **Retry Deletion…** and choose the original
+**Compressed Videos XXXXXXXX** folder. Keep its name, numbered subfolders,
+videos and metadata files intact. The app checks the whole folder regardless
+of row selection. It may download videos to verify them, without re-encoding
+or importing anything. Review the pairs and confirm iCloud sync before deleting.
+If a pair cannot be verified, the whole batch stops.

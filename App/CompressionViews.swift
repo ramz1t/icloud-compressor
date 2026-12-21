@@ -346,3 +346,71 @@ private struct DeletionWarning: View {
         .fixedSize(horizontal: false, vertical: true)
     }
 }
+
+struct RetryDeletionView: View {
+    let onLibraryChanged: () -> Void
+    @Environment(\.dismiss) private var dismiss
+    @State private var picking = false
+    @State private var reviewing = false
+    @State private var busy = false
+    @State private var pairs: [VerifiedReplacement] = []
+    @State private var message: String?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            Text("Retry original deletion").font(.title2.bold())
+            Text("Choose the Compressed Videos folder from your previous export. This checks the entire folder, regardless of which rows are selected.")
+            Text("Videos may download from iCloud for verification. Nothing is compressed or imported again. You’ll review the pairs before deleting anything.")
+            if busy {
+                ProgressView("Checking videos in Photos…")
+            }
+            if let message {
+                Text(message).foregroundStyle(.red).textSelection(.enabled)
+            }
+            HStack {
+                Button("Close") { dismiss() }.keyboardShortcut(.cancelAction)
+                Spacer()
+                Button("Choose Export Folder…") { picking = true }
+                if !pairs.isEmpty {
+                    Button("Review \(pairs.count) Pairs…") { reviewing = true }
+                }
+            }
+            .disabled(busy)
+        }
+        .padding(24)
+        .frame(width: 520)
+        .fixedSize(horizontal: false, vertical: true)
+        .interactiveDismissDisabled(busy)
+        .fileImporter(isPresented: $picking, allowedContentTypes: [.folder]) { selection in
+            busy = true
+            message = nil
+            pairs = []
+            Task {
+                defer { busy = false }
+                do {
+                    pairs = try await VerifiedReplacement.recover(from: selection.get())
+                    reviewing = true
+                } catch {
+                    message = error.localizedDescription
+                }
+            }
+        }
+        .sheet(isPresented: $reviewing) {
+            DeletionWarning(pairs: pairs) {
+                reviewing = false
+                busy = true
+                message = nil
+                Task {
+                    defer { busy = false }
+                    do {
+                        try await VerifiedReplacement.deleteOriginals(pairs)
+                        onLibraryChanged()
+                        dismiss()
+                    } catch {
+                        message = error.localizedDescription
+                    }
+                }
+            }
+        }
+    }
+}
