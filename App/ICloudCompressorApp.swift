@@ -20,6 +20,11 @@ private struct LibraryView: View {
     @State private var showAbout = false
     @State private var summary: ExportSummary?
     @State private var access: PHAuthorizationStatus = .notDetermined
+    @State private var thumbnails: NSCache<NSString, NSImage> = {
+        let cache = NSCache<NSString, NSImage>()
+        cache.countLimit = 200
+        return cache
+    }()
     @State private var videos: [LibraryVideo] = []
     @State private var sortOrder = [KeyPathComparator(\LibraryVideo.creationDate, order: .reverse)]
     @State private var isLoading = true
@@ -181,7 +186,23 @@ private struct LibraryView: View {
                     .labelsHidden()
                 }
                 .width(32)
-                TableColumn("Filename", value: \.filename)
+                TableColumn("Filename", value: \.filename) { video in
+                    HStack(spacing: 8) {
+                        VideoThumbnail(id: video.id, cache: thumbnails)
+                            .frame(width: 56, height: 32)
+                            .background {
+                                Image(systemName: "video")
+                                    .foregroundStyle(.secondary)
+                                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                                    .background(.quaternary)
+                            }
+                            .clipShape(RoundedRectangle(cornerRadius: 5))
+                            .accessibilityHidden(true)
+                        Text(video.filename).lineLimit(1).truncationMode(.middle)
+                    }
+                    .padding(.vertical, 3)
+                }
+                .width(min: 170, ideal: 235)
                 TableColumn("Capture Date", sortUsing: KeyPathComparator(\LibraryVideo.creationDate)) { video in
                     if let date = video.creationDate {
                         Text(date.formatted(date: .abbreviated, time: .shortened))
@@ -241,6 +262,7 @@ private struct LibraryView: View {
 
     private func loadVideos(requestAccess: Bool = false) async {
         isLoading = true
+        thumbnails.removeAllObjects()
         defer { isLoading = false }
 
         access = PHPhotoLibrary.authorizationStatus(for: .readWrite)
@@ -264,6 +286,140 @@ private struct LibraryView: View {
         if let previewRowID, !visibleVideoIDs.contains(previewRowID) {
             self.previewRowID = nil
         }
+    }
+}
+
+private struct VideoThumbnail: NSViewRepresentable {
+    let id: String
+    let cache: NSCache<NSString, NSImage>
+
+    func makeNSView(context: Context) -> ThumbnailView { ThumbnailView() }
+
+    func updateNSView(_ view: ThumbnailView, context: Context) {
+        view.configure(id: id, cache: cache)
+    }
+
+    static func dismantleNSView(_ view: ThumbnailView, coordinator: ()) {
+        view.reset()
+    }
+}
+
+// A table can prepare cells outside the viewport. Check the actual clipped
+// bounds before requesting an image, including when a prepared row scrolls in.
+private final class ThumbnailView: NSView {
+    private var assetID: String?
+    private var cache: NSCache<NSString, NSImage>?
+    private var request: PHImageRequestID?
+    private var pending: Task<Void, Never>?
+    private var generation = UUID()
+    private var loaded = false
+
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+    func configure(id: String, cache: NSCache<NSString, NSImage>) {
+        if id != assetID {
+            reset()
+            assetID = id
+            self.cache = cache
+        }
+        updateVisibility()
+    }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        NotificationCenter.default.removeObserver(self, name: NSView.boundsDidChangeNotification, object: nil)
+        if window != nil, let clip = enclosingScrollView?.contentView {
+            clip.postsBoundsChangedNotifications = true
+            NotificationCenter.default.addObserver(self, selector: #selector(updateVisibility),
+                                                   name: NSView.boundsDidChangeNotification, object: clip)
+        }
+        updateVisibility()
+    }
+
+    override func layout() {
+        super.layout()
+        updateVisibility()
+    }
+
+    func reset() {
+        cancel()
+        assetID = nil
+        loaded = false
+        layer?.contents = nil
+    }
+
+    private func cancel() {
+        generation = UUID()
+        pending?.cancel()
+        pending = nil
+        if let request {
+            PHImageManager.default().cancelImageRequest(request)
+            self.request = nil
+        }
+    }
+
+    private var isOnscreen: Bool {
+        window != nil && !isHiddenOrHasHiddenAncestor && !visibleRect.isEmpty
+    }
+
+    @objc private func updateVisibility() {
+        guard let id = assetID else { return }
+        guard isOnscreen else {
+            if pending != nil || request != nil { cancel() }
+            return
+        }
+        guard !loaded, pending == nil, request == nil else { return }
+        if let image = cache?.object(forKey: id as NSString) {
+            displayImage(image)
+            return
+        }
+        let token = generation
+        pending = Task { [weak self] in
+            // Skip rows that pass through during a fast scroll.
+            try? await Task.sleep(for: .milliseconds(60))
+            guard !Task.isCancelled else { return }
+            guard self?.isOnscreen == true else {
+                self?.pending = nil
+                return
+            }
+            let asset = await Task.detached(priority: .userInitiated) {
+                let fetch = PHFetchOptions()
+                fetch.includeHiddenAssets = true
+                return PHAsset.fetchAssets(withLocalIdentifiers: [id], options: fetch).firstObject
+            }.value
+            guard !Task.isCancelled, let self, self.generation == token else { return }
+            self.pending = nil
+            guard self.isOnscreen, let asset else { return }
+            self.requestThumbnail(asset, token: token)
+        }
+    }
+
+    private func requestThumbnail(_ asset: PHAsset, token: UUID) {
+        let id = asset.localIdentifier
+        let options = PHImageRequestOptions()
+        options.isNetworkAccessAllowed = true
+        options.resizeMode = .fast
+        options.deliveryMode = .opportunistic
+        request = PHImageManager.default().requestImage(
+            for: asset, targetSize: CGSize(width: 112, height: 64), contentMode: .aspectFill, options: options
+        ) { @Sendable [weak self] image, info in
+            let degraded = info?[PHImageResultIsDegradedKey] as? Bool == true
+            Task { @MainActor in
+                guard let self, self.generation == token, self.request != nil else { return }
+                if !degraded { self.request = nil }
+                guard let image else { return }
+                self.displayImage(image)
+                if !degraded { self.cache?.setObject(image, forKey: id as NSString) }
+            }
+        }
+    }
+
+    private func displayImage(_ image: NSImage) {
+        loaded = true
+        wantsLayer = true
+        layer?.contentsGravity = .resizeAspectFill
+        layer?.masksToBounds = true
+        layer?.contents = image
     }
 }
 
