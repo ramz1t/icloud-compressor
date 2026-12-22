@@ -322,7 +322,7 @@ private struct VideoPreview: View {
             Divider()
             Group {
                 if let player = playback.player {
-                    VideoPlayer(player: player)
+                    PreviewPlayerView(player: player)
                 } else if let errorMessage = playback.errorMessage {
                     ContentUnavailableView(
                         "Video Unavailable",
@@ -338,6 +338,26 @@ private struct VideoPreview: View {
         .frame(minWidth: 560, idealWidth: 720, minHeight: 440, idealHeight: 480)
         .onAppear { playback.load(video.id) }
         .onDisappear { playback.stop() }
+    }
+}
+
+// Avoid SwiftUI VideoPlayer's _AVKit_SwiftUI metadata initialization on macOS.
+private struct PreviewPlayerView: NSViewRepresentable {
+    let player: AVPlayer
+
+    func makeNSView(context: Context) -> AVPlayerView {
+        let view = AVPlayerView()
+        view.controlsStyle = .floating
+        view.videoGravity = .resizeAspect
+        return view
+    }
+
+    func updateNSView(_ view: AVPlayerView, context: Context) {
+        if view.player !== player { view.player = player }
+    }
+
+    static func dismantleNSView(_ view: AVPlayerView, coordinator: ()) {
+        view.player = nil
     }
 }
 
