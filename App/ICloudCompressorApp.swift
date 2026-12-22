@@ -324,11 +324,14 @@ private struct VideoPreview: View {
                 if let player = playback.player {
                     PreviewPlayerView(player: player)
                 } else if let errorMessage = playback.errorMessage {
-                    ContentUnavailableView(
-                        "Video Unavailable",
-                        systemImage: "exclamationmark.triangle",
-                        description: Text(errorMessage)
-                    )
+                    ContentUnavailableView {
+                        Label("Video Unavailable", systemImage: "exclamationmark.triangle")
+                    } description: {
+                        Text(errorMessage)
+                    } actions: {
+                        Button("Try Again") { playback.load(video.id) }
+                            .buttonStyle(.borderedProminent)
+                    }
                 } else {
                     ProgressView("Loading video…")
                 }
@@ -369,7 +372,7 @@ final class PreviewPlayback: ObservableObject {
     private var generation = UUID()
     private var observations = Set<AnyCancellable>()
 
-    func load(_ id: String) {
+    func load(_ id: String, retry: Bool = false) {
         stop()
         errorMessage = nil
         let options = PHFetchOptions()
@@ -384,16 +387,27 @@ final class PreviewPlayback: ObservableObject {
         let request = PHVideoRequestOptions()
         request.isNetworkAccessAllowed = true
         request.version = .current
+        request.deliveryMode = retry ? .fastFormat : .automatic
         let token = generation
         requestID = PHImageManager.default().requestAVAsset(forVideo: asset, options: request) {
             @Sendable [weak self] avAsset, mix, info in
             let cancelled = info?[PHImageCancelledKey] as? Bool == true
-            let error = (info?[PHImageErrorKey] as? NSError)?.localizedDescription
+            let error = info?[PHImageErrorKey] as? NSError
             Task { @MainActor in
                 guard let self, self.generation == token, self.requestID != nil else { return }
                 self.requestID = nil
-                guard !cancelled, let avAsset else {
-                    self.errorMessage = error ?? "Photos couldn’t load the video. Check your connection and try again."
+                guard !cancelled else {
+                    self.errorMessage = "Photos cancelled the preview request."
+                    return
+                }
+                guard let avAsset else {
+                    if !retry, Self.isNetworkError(error) {
+                        try? await Task.sleep(for: .seconds(1))
+                        guard self.generation == token, !Task.isCancelled else { return }
+                        self.load(id, retry: true)
+                    } else {
+                        self.fail(error)
+                    }
                     return
                 }
                 self.play(avAsset, audioMix: mix)
@@ -427,9 +441,18 @@ final class PreviewPlayback: ObservableObject {
         player = AVPlayer(playerItem: item)
     }
 
+    private static func isNetworkError(_ error: NSError?) -> Bool {
+        guard let error else { return false }
+        return error.domain == PHPhotosErrorDomain && error.code == PHPhotosError.Code.networkError.rawValue
+    }
+
     private func fail(_ error: Error?) {
         stop()
-        errorMessage = error?.localizedDescription ?? "The video could not be played."
+        if Self.isNetworkError(error as NSError?) {
+            errorMessage = "Photos couldn’t download this video from iCloud. Check your connection or open the video in Photos and let it load, then try again."
+        } else {
+            errorMessage = error?.localizedDescription ?? "The video could not be played."
+        }
     }
 
     func stop() {
