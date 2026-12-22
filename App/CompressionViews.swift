@@ -172,20 +172,9 @@ struct CompressionReviewView: View {
     private var selectionSummary: String {
         let count = plan.videos.count
         let files = count == 1 ? "1 file" : "\(count) files"
-        let size = totalSize.map { " (\($0) total)" } ?? ""
+        let size = plan.videos.totalVideoSize.map { " (\($0) total)" } ?? ""
         let rate = plan.settings.frameRate.map { "at \($0) fps" } ?? "with the original frame rate"
         return "You selected \(files)\(size) to export in \(plan.settings.resolution.title) \(rate)."
-    }
-
-    private var totalSize: String? {
-        var sum: Int64 = 0
-        for video in plan.videos {
-            guard let size = video.fileSizeBytes else { return nil }
-            let (next, overflow) = sum.addingReportingOverflow(Int64(size))
-            guard !overflow else { return nil }
-            sum = next
-        }
-        return bytes(sum)
     }
 
     private func exportProgress(_ update: CompressionProgress) -> some View {

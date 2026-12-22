@@ -38,6 +38,34 @@ struct LibraryVideo: Identifiable, Sendable {
     }
 }
 
+extension Sequence where Element == LibraryVideo {
+    var totalVideoSize: String? {
+        var sum: Int64 = 0
+        for video in self {
+            guard let size = video.fileSizeBytes else { return nil }
+            let (next, overflow) = sum.addingReportingOverflow(Int64(size))
+            guard !overflow else { return nil }
+            sum = next
+        }
+        return ByteCountFormatter.string(fromByteCount: sum, countStyle: .file)
+    }
+}
+
+extension Array where Element == LibraryVideo {
+    func sizeSummary(selected ids: Set<LibraryVideo.ID>) -> String {
+        let total = totalVideoSize
+        if ids.isEmpty || ids.count == count {
+            return total.map { "\($0) total" } ?? "Size unavailable"
+        }
+        let selected = lazy.filter { ids.contains($0.id) }.totalVideoSize
+        switch (selected, total) {
+        case let (size?, all?): return "\(size) of \(all)"
+        case let (size?, nil): return "\(size) selected"
+        default: return "Size unavailable"
+        }
+    }
+}
+
 enum VideoLibrary {
     static func fetchVideos() -> [LibraryVideo] {
         let options = PHFetchOptions()

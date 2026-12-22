@@ -243,7 +243,7 @@ private struct LibraryView: View {
                     selectedVideoIDs = selectedVideoIDs.count == videos.count ? [] : Set(videos.map(\.id))
                 }
 
-                Text("\(selectedVideoIDs.count) of \(videos.count) selected")
+                Text("\(selectedVideoIDs.count) of \(videos.count) selected · \(videos.sizeSummary(selected: selectedVideoIDs))")
                     .foregroundStyle(.secondary)
                     .monospacedDigit()
 
