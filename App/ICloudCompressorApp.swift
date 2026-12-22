@@ -305,9 +305,7 @@ private struct VideoPreview: View {
     let video: LibraryVideo
 
     @Environment(\.dismiss) private var dismiss
-    @State private var player: AVPlayer?
-    @State private var requestID: PHImageRequestID?
-    @State private var errorMessage: String?
+    @StateObject private var playback = PreviewPlayback()
 
     var body: some View {
         VStack(spacing: 0) {
@@ -323,15 +321,9 @@ private struct VideoPreview: View {
 
             Divider()
             Group {
-                if let player, let item = player.currentItem {
+                if let player = playback.player {
                     VideoPlayer(player: player)
-                        .onReceive(item.publisher(for: \.status).receive(on: RunLoop.main)) { status in
-                            guard status == .failed else { return }
-                            player.pause()
-                            errorMessage = item.error?.localizedDescription ?? "The video could not be played."
-                            self.player = nil
-                        }
-                } else if let errorMessage {
+                } else if let errorMessage = playback.errorMessage {
                     ContentUnavailableView(
                         "Video Unavailable",
                         systemImage: "exclamationmark.triangle",
@@ -344,42 +336,92 @@ private struct VideoPreview: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
         .frame(minWidth: 560, idealWidth: 720, minHeight: 440, idealHeight: 480)
-        .onAppear(perform: loadVideo)
-        .onDisappear {
-            if let requestID {
-                PHImageManager.default().cancelImageRequest(requestID)
-                self.requestID = nil
-            }
-            player?.pause()
-        }
+        .onAppear { playback.load(video.id) }
+        .onDisappear { playback.stop() }
     }
+}
 
-    private func loadVideo() {
-        let fetchOptions = PHFetchOptions()
-        fetchOptions.includeHiddenAssets = true
-        let assets = PHAsset.fetchAssets(withLocalIdentifiers: [video.id], options: fetchOptions)
-        guard let asset = assets.firstObject else {
+@MainActor
+final class PreviewPlayback: ObservableObject {
+    @Published private(set) var player: AVPlayer?
+    @Published private(set) var errorMessage: String?
+    private var requestID: PHImageRequestID?
+    private var generation = UUID()
+    private var observations = Set<AnyCancellable>()
+
+    func load(_ id: String) {
+        stop()
+        errorMessage = nil
+        let options = PHFetchOptions()
+        options.includeHiddenAssets = true
+        guard PHPhotoLibrary.authorizationStatus(for: .readWrite) == .authorized,
+              let asset = PHAsset.fetchAssets(withLocalIdentifiers: [id], options: options).firstObject,
+              asset.mediaType == .video else {
             errorMessage = "The video is no longer accessible in Photos."
             return
         }
 
-        let options = PHVideoRequestOptions()
-        options.isNetworkAccessAllowed = true
-
-        requestID = PHImageManager.default().requestPlayerItem(forVideo: asset, options: options) { item, info in
-            let error = info?[PHImageErrorKey] as? NSError
+        let request = PHVideoRequestOptions()
+        request.isNetworkAccessAllowed = true
+        request.version = .current
+        let token = generation
+        requestID = PHImageManager.default().requestAVAsset(forVideo: asset, options: request) {
+            @Sendable [weak self] avAsset, mix, info in
+            let cancelled = info?[PHImageCancelledKey] as? Bool == true
+            let error = (info?[PHImageErrorKey] as? NSError)?.localizedDescription
             Task { @MainActor in
-                guard requestID != nil else { return }
-                requestID = nil
-
-                if let item {
-                    let previewPlayer = AVPlayer(playerItem: item)
-                    player = previewPlayer
-                    previewPlayer.play()
-                } else {
-                    errorMessage = error?.localizedDescription ?? "Photos couldn’t load the video for playback."
+                guard let self, self.generation == token, self.requestID != nil else { return }
+                self.requestID = nil
+                guard !cancelled, let avAsset else {
+                    self.errorMessage = error ?? "Photos couldn’t load the video. Check your connection and try again."
+                    return
                 }
+                self.play(avAsset, audioMix: mix)
             }
         }
+    }
+
+    private func play(_ asset: AVAsset, audioMix: AVAudioMix?) {
+        // Every preview owns a fresh item, even if Photos caches the asset.
+        let item = AVPlayerItem(asset: asset)
+        item.audioMix = audioMix
+        let token = generation
+        item.publisher(for: \.status)
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] status in
+                guard let self, self.generation == token else { return }
+                if status == .failed {
+                    self.fail(self.player?.currentItem?.error)
+                } else if status == .readyToPlay {
+                    self.player?.play()
+                }
+            }
+            .store(in: &observations)
+        NotificationCenter.default.publisher(for: AVPlayerItem.failedToPlayToEndTimeNotification, object: item)
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] notification in
+                guard let self, self.generation == token else { return }
+                self.fail(notification.userInfo?[AVPlayerItemFailedToPlayToEndTimeErrorKey] as? NSError)
+            }
+            .store(in: &observations)
+        player = AVPlayer(playerItem: item)
+    }
+
+    private func fail(_ error: Error?) {
+        stop()
+        errorMessage = error?.localizedDescription ?? "The video could not be played."
+    }
+
+    func stop() {
+        // Invalidate queued callbacks before cancelling the request or detaching the item.
+        generation = UUID()
+        if let requestID {
+            self.requestID = nil
+            PHImageManager.default().cancelImageRequest(requestID)
+        }
+        observations.removeAll()
+        player?.pause()
+        player?.replaceCurrentItem(with: nil)
+        player = nil
     }
 }
