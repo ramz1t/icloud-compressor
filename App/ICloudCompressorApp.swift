@@ -387,7 +387,7 @@ final class PreviewPlayback: ObservableObject {
         let request = PHVideoRequestOptions()
         request.isNetworkAccessAllowed = true
         request.version = .current
-        request.deliveryMode = retry ? .fastFormat : .automatic
+        request.deliveryMode = .fastFormat
         let token = generation
         requestID = PHImageManager.default().requestAVAsset(forVideo: asset, options: request) {
             @Sendable [weak self] avAsset, mix, info in
